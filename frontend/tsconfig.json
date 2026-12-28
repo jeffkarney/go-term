@@ -14,5 +14,6 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "wailsjs", "tests"]
+  "include": ["src", "tests"],
+  "exclude": ["wailsjs", "dist", "node_modules"]
 }
