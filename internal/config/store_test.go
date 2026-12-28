@@ -119,7 +119,7 @@ func TestStorePartialJSONBackwardsCompat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.UI.Theme != "light" || s.UI.SidebarWidth != 310 {
+	if s.UI.Theme != "light" || s.UI.SidebarWidth != 320 {
 		t.Fatalf("unexpected UI merge: %+v", s.UI)
 	}
 	p := st.GetPortProfile("usb:10c4:ea71:abc:1.0")

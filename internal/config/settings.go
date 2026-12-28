@@ -287,7 +287,7 @@ func (s *AppSettings) Normalize() {
 		s.UI.Theme = "system"
 	}
 	if s.UI.SidebarWidth < 220 {
-		s.UI.SidebarWidth = 310
+		s.UI.SidebarWidth = 320
 	} else if s.UI.SidebarWidth > 640 {
 		s.UI.SidebarWidth = 640
 	}

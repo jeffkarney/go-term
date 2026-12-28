@@ -384,7 +384,8 @@ export class SidebarComponent {
       badge.className = 'port-badge';
       badge.textContent = 'Open';
       top.append(badge);
-    } else if (vpInfo) {
+    }
+    if (vpInfo) {
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn sm';
@@ -396,7 +397,7 @@ export class SidebarComponent {
         void this.cb.onDeleteVirtualPort(vpInfo.id);
       });
       top.append(delBtn);
-    } else if (port.isVirtual) {
+    } else if (!connected && port.isVirtual) {
       const badge = document.createElement('span');
       badge.className = 'port-badge virtual';
       badge.textContent = 'Demo';
