@@ -89,6 +89,7 @@ type Manager struct {
 	opener   Opener
 	hooks    Hooks
 	sessions map[string]*activeSession
+	rxSubs   map[string]map[string]func([]byte)
 }
 
 // NewManager creates a Manager with optional custom Opener and event Hooks.
@@ -100,6 +101,63 @@ func NewManager(opener Opener, hooks Hooks) *Manager {
 		opener:   opener,
 		hooks:    hooks,
 		sessions: make(map[string]*activeSession),
+		rxSubs:   make(map[string]map[string]func([]byte)),
+	}
+}
+
+// SubscribeRX registers a callback invoked with raw RX bytes for portKey.
+func (m *Manager) SubscribeRX(portKey, subID string, fn func([]byte)) {
+	if portKey == "" || subID == "" || fn == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rxSubs[portKey] == nil {
+		m.rxSubs[portKey] = make(map[string]func([]byte))
+	}
+	m.rxSubs[portKey][subID] = fn
+}
+
+// UnsubscribeRX removes a previously registered RX callback for portKey.
+func (m *Manager) UnsubscribeRX(portKey, subID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if subs, ok := m.rxSubs[portKey]; ok {
+		delete(subs, subID)
+		if len(subs) == 0 {
+			delete(m.rxSubs, portKey)
+		}
+	}
+}
+
+// IsConnected reports whether portKey currently has an open session.
+func (m *Manager) IsConnected(portKey string) bool {
+	s := m.getSession(portKey)
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connected
+}
+
+func (m *Manager) notifyRXSubs(portKey string, data []byte) {
+	m.mu.RLock()
+	subsMap := m.rxSubs[portKey]
+	if len(subsMap) == 0 {
+		m.mu.RUnlock()
+		return
+	}
+	fns := make([]func([]byte), 0, len(subsMap))
+	for _, fn := range subsMap {
+		fns = append(fns, fn)
+	}
+	m.mu.RUnlock()
+
+	for _, fn := range fns {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		fn(cp)
 	}
 }
 
@@ -579,6 +637,13 @@ func (s *activeSession) statusSnapshotLocked() StatusSnapshot {
 }
 
 func (s *activeSession) recordChunk(dir string, data []byte, tsMs int64) {
+	s.recordChunkInner(dir, data, tsMs)
+	if dir == "rx" {
+		s.mgr.notifyRXSubs(s.portKey, data)
+	}
+}
+
+func (s *activeSession) recordChunkInner(dir string, data []byte, tsMs int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

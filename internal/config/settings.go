@@ -10,6 +10,17 @@ type AppSettings struct {
 	Defaults      PortProfile            `json:"defaults"`
 	Ports         map[string]PortProfile `json:"ports"`
 	GlobalPackets []PacketPreset         `json:"globalPackets"`
+	VirtualPorts  []VirtualPortConfig    `json:"virtualPorts"`
+}
+
+// VirtualPortConfig stores a user-defined virtual serial port and its live target mapping.
+type VirtualPortConfig struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	SymlinkPath    string `json:"symlinkPath"`
+	TargetKey      string `json:"targetKey"`
+	TargetName     string `json:"targetName"`
+	AutoOpenTarget bool   `json:"autoOpenTarget"`
 }
 
 // WindowSettings stores main window geometry and state.
@@ -139,6 +150,7 @@ func DefaultAppSettings() AppSettings {
 		Defaults:      DefaultPortProfile(),
 		Ports:         make(map[string]PortProfile),
 		GlobalPackets: []PacketPreset{},
+		VirtualPorts:  []VirtualPortConfig{},
 	}
 }
 
@@ -241,6 +253,9 @@ func (s *AppSettings) Normalize() {
 	}
 	if s.GlobalPackets == nil {
 		s.GlobalPackets = []PacketPreset{}
+	}
+	if s.VirtualPorts == nil {
+		s.VirtualPorts = []VirtualPortConfig{}
 	}
 }
 
@@ -362,6 +377,7 @@ func (s AppSettings) Clone() AppSettings {
 		out.Ports[k] = v.Clone()
 	}
 	out.GlobalPackets = append([]PacketPreset{}, s.GlobalPackets...)
+	out.VirtualPorts = append([]VirtualPortConfig{}, s.VirtualPorts...)
 	return out
 }
 
