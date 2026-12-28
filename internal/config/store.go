@@ -83,6 +83,15 @@ func (st *Store) Load() (AppSettings, error) {
 		merged.Ports[k] = p
 	}
 
+	if merged.Version < 2 {
+		merged.Defaults.Terminal.DirectTyping = true
+		for k, p := range merged.Ports {
+			p.Terminal.DirectTyping = true
+			merged.Ports[k] = p
+		}
+		merged.Version = CurrentSchemaVersion
+	}
+
 	merged.Normalize()
 	st.settings = merged
 	return st.settings.Clone(), nil

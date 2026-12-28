@@ -1,6 +1,6 @@
 package config
 
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // AppSettings holds all persisted application-wide and per-port settings.
 type AppSettings struct {
@@ -67,6 +67,7 @@ type TerminalConfig struct {
 	ANSIColors       bool     `json:"ansiColors"`
 	ShowControlChars bool     `json:"showControlChars"`
 	RawKeyMode       bool     `json:"rawKeyMode"`
+	DirectTyping     bool     `json:"directTyping"`
 	FontSize         int      `json:"fontSize"`
 	MaxLines         int      `json:"maxLines"`
 	CommandHistory   []string `json:"commandHistory"`
@@ -165,6 +166,7 @@ func DefaultPortProfile() PortProfile {
 			ANSIColors:       true,
 			ShowControlChars: false,
 			RawKeyMode:       false,
+			DirectTyping:     true,
 			FontSize:         13,
 			MaxLines:         10000,
 			CommandHistory:   []string{},

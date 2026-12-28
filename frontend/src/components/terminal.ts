@@ -33,7 +33,9 @@ export class TerminalComponent {
   private readonly autoScrollCheck: HTMLInputElement;
   private readonly ansiCheck: HTMLInputElement;
   private readonly ctrlCheck: HTMLInputElement;
-  private readonly rawKeyCheck: HTMLInputElement;
+  private readonly directTypeCheck: HTMLInputElement;
+  private readonly typingPill: HTMLElement;
+  private readonly cursorEl: HTMLElement;
   private readonly txInput: HTMLInputElement;
   private readonly lineEndingSelect: HTMLSelectElement;
   private readonly repeatCheck: HTMLInputElement;
@@ -45,7 +47,9 @@ export class TerminalComponent {
   private lines: TermLineRecord[] = [];
   private activeRxLine: TermLineRecord | null = null;
   private activeRxStyle: AnsiStyle = defaultAnsiStyle();
+  private rxCursorCol = 0;
   private lastTsMs: number | null = null;
+  private viewportFocused = false;
   private historyIdx = -1;
   private draftText = '';
   private repeatTimer: number | null = null;
@@ -127,8 +131,16 @@ export class TerminalComponent {
       this.rebuildFromState();
     });
     this.ctrlCheck = ctrl.input;
-    const raw = mkCheck('Raw keys', (v) => this.updateCfg({ rawKeyMode: v }));
-    this.rawKeyCheck = raw.input;
+    const direct = mkCheck('Direct type', (v) => {
+      this.updateCfg({ directTyping: v, rawKeyMode: v });
+      this.syncCursorAndPill();
+    });
+    direct.lbl.title = 'Click inside the terminal output to type directly like a terminal emulator';
+    this.directTypeCheck = direct.input;
+
+    this.typingPill = document.createElement('span');
+    this.typingPill.className = 'typing-pill';
+    this.typingPill.textContent = 'Click terminal to type';
 
     const spacer = document.createElement('span');
     spacer.className = 'panel-bar-spacer';
@@ -158,7 +170,8 @@ export class TerminalComponent {
       auto.lbl,
       ansi.lbl,
       ctrl.lbl,
-      raw.lbl,
+      direct.lbl,
+      this.typingPill,
       spacer,
       fontDown,
       fontUp,
@@ -194,15 +207,33 @@ export class TerminalComponent {
     const wrapDiv = document.createElement('div');
     wrapDiv.className = 'terminal-wrap';
 
+    this.cursorEl = document.createElement('span');
+    this.cursorEl.className = 'term-cursor';
+    this.cursorEl.setAttribute('aria-hidden', 'true');
+
     this.viewport = document.createElement('div');
     this.viewport.className = 'terminal-viewport scroller';
     this.viewport.tabIndex = 0;
-    this.viewport.setAttribute('aria-label', 'Serial terminal output');
+    this.viewport.setAttribute('aria-label', 'Serial terminal output (click to type directly)');
     this.viewport.addEventListener('scroll', () => {
       const atBottom = this.viewport.scrollHeight - this.viewport.scrollTop - this.viewport.clientHeight < 28;
       this.jumpBtn.hidden = atBottom;
     });
-    this.viewport.addEventListener('keydown', (e) => this.handleRawKeydown(e));
+    this.viewport.addEventListener('click', () => {
+      const sel = window.getSelection();
+      if (sel && sel.toString().length > 0) return;
+      this.viewport.focus();
+    });
+    this.viewport.addEventListener('focus', () => {
+      this.viewportFocused = true;
+      this.syncCursorAndPill();
+    });
+    this.viewport.addEventListener('blur', () => {
+      this.viewportFocused = false;
+      this.syncCursorAndPill();
+    });
+    this.viewport.addEventListener('keydown', (e) => this.handleDirectKeydown(e));
+    this.viewport.addEventListener('paste', (e) => this.handleDirectPaste(e));
 
     this.jumpBtn = document.createElement('button');
     this.jumpBtn.type = 'button';
@@ -321,12 +352,40 @@ export class TerminalComponent {
     this.autoScrollCheck.checked = cfg.autoScroll;
     this.ansiCheck.checked = cfg.ansiColors;
     this.ctrlCheck.checked = cfg.showControlChars;
-    this.rawKeyCheck.checked = cfg.rawKeyMode;
+    this.directTypeCheck.checked = cfg.directTyping ?? true;
     this.lineEndingSelect.value = cfg.lineEnding;
     this.repeatCheck.checked = cfg.repeatEnabled;
     this.repeatIntervalInput.value = String(cfg.repeatIntervalMs);
     this.applyFontSize();
     this.syncRepeatTimer();
+    this.syncCursorAndPill();
+  }
+
+  private syncCursorAndPill(): void {
+    const cfg = this.currentCfg();
+    const enabled = cfg ? (cfg.directTyping ?? true) : true;
+    const live = this.viewportFocused && enabled;
+    this.typingPill.classList.toggle('live', live);
+    this.typingPill.textContent = !enabled
+      ? 'Direct typing off'
+      : live
+        ? 'Typing live'
+        : 'Click terminal to type';
+    if (live) {
+      this.placeCursor();
+    } else {
+      this.cursorEl.remove();
+    }
+  }
+
+  private placeCursor(): void {
+    const cfg = this.currentCfg();
+    if (!this.viewportFocused || (cfg && !(cfg.directTyping ?? true))) {
+      this.cursorEl.remove();
+      return;
+    }
+    const target = this.activeRxLine?.el ?? this.lines[this.lines.length - 1]?.el ?? this.viewport;
+    target.append(this.cursorEl);
   }
 
   private applyFontSize(): void {
@@ -348,14 +407,17 @@ export class TerminalComponent {
   }
 
   clearView(): void {
+    this.cursorEl.remove();
     this.viewport.textContent = '';
     this.lines = [];
     this.activeRxLine = null;
     this.activeRxStyle = defaultAnsiStyle();
+    this.rxCursorCol = 0;
     this.lastTsMs = null;
     this.pendingChunks = [];
     this.decoder = new TextDecoder('utf-8', { fatal: false });
     this.jumpBtn.hidden = true;
+    this.placeCursor();
   }
 
   rebuildFromState(): void {
@@ -394,29 +456,61 @@ export class TerminalComponent {
       if (chunk.direction === 'tx') {
         if (!cfg.localEcho) continue;
         const text = this.decoder.decode(chunk.bytes);
-        this.activeRxLine = null;
-        this.appendLine('tx', text, chunk.timestampMs);
+        if (this.activeRxLine && text.length <= 2 && !text.includes('\n')) {
+          if (text === '\x7f' || text === '\b') {
+            this.backspaceActiveLine(cfg);
+          } else if (text === '\r') {
+            this.activeRxLine = null;
+            this.rxCursorCol = 0;
+          } else {
+            this.writeToActiveRxLine(text, chunk.timestampMs, cfg);
+          }
+        } else {
+          this.activeRxLine = null;
+          this.rxCursorCol = 0;
+          this.appendLine('tx', text, chunk.timestampMs);
+        }
         continue;
       }
 
       const decoded = this.decoder.decode(chunk.bytes, { stream: true });
-      const parts = decoded.split(/(\r\n|\n|\r)/);
-      for (const part of parts) {
-        if (part === '') continue;
-        if (part === '\r\n' || part === '\n' || part === '\r') {
+      // Split out ANSI clear-screen / clear-to-EOL controls, CRLF, LF, CR, and BS.
+      const tokens = decoded.split(/(\x1b\[[0-9;]*[JK]|\r\n|\n|\r|\b)/);
+      for (const tok of tokens) {
+        if (tok === '') continue;
+        if (tok === '\x1b[2J' || tok === '\x1b[3J') {
+          this.clearView();
+          continue;
+        }
+        if (tok === '\x1b[K' || tok === '\x1b[0K') {
+          if (this.activeRxLine) {
+            this.activeRxLine.text = this.activeRxLine.text.slice(0, this.rxCursorCol);
+            this.renderLineContent(this.activeRxLine, cfg, true);
+          }
+          continue;
+        }
+        if (tok === '\r\n' || tok === '\n') {
           if (cfg.showControlChars && this.activeRxLine) {
-            this.activeRxLine.text += part;
+            this.activeRxLine.text += tok;
             this.renderLineContent(this.activeRxLine, cfg, true);
           }
           this.activeRxLine = null;
+          this.rxCursorCol = 0;
           continue;
         }
-        if (!this.activeRxLine) {
-          this.activeRxLine = this.appendLine('rx', part, chunk.timestampMs);
-        } else {
-          this.activeRxLine.text += part;
-          this.renderLineContent(this.activeRxLine, cfg, true);
+        if (tok === '\r') {
+          // Bare CR returns cursor to column 0 for line overwrite (progress bars, prompts).
+          this.rxCursorCol = 0;
+          if (!this.activeRxLine) {
+            this.activeRxLine = this.appendLine('rx', '', chunk.timestampMs);
+          }
+          continue;
         }
+        if (tok === '\b') {
+          this.backspaceActiveLine(cfg);
+          continue;
+        }
+        this.writeToActiveRxLine(tok, chunk.timestampMs, cfg);
       }
     }
 
@@ -425,9 +519,37 @@ export class TerminalComponent {
       removed.el.remove();
     }
 
+    this.placeCursor();
     if (shouldStick || (cfg.autoScroll && this.jumpBtn.hidden)) {
       this.scrollToBottom();
     }
+  }
+
+  private writeToActiveRxLine(tok: string, tsMs: number, cfg: TerminalConfig): void {
+    if (!this.activeRxLine) {
+      this.activeRxLine = this.appendLine('rx', tok, tsMs);
+      this.rxCursorCol = tok.length;
+      return;
+    }
+    const existing = this.activeRxLine.text;
+    if (this.rxCursorCol >= existing.length) {
+      this.activeRxLine.text = existing + tok;
+    } else if (tok.includes('\x1b')) {
+      this.activeRxLine.text = tok + existing.slice(tok.length);
+    } else {
+      this.activeRxLine.text = existing.slice(0, this.rxCursorCol) + tok + existing.slice(this.rxCursorCol + tok.length);
+    }
+    this.rxCursorCol += tok.length;
+    this.renderLineContent(this.activeRxLine, cfg, true);
+  }
+
+  private backspaceActiveLine(cfg: TerminalConfig): void {
+    if (!this.activeRxLine || this.activeRxLine.text.length === 0) return;
+    if (this.rxCursorCol > 0) {
+      this.rxCursorCol--;
+    }
+    this.activeRxLine.text = this.activeRxLine.text.slice(0, -1);
+    this.renderLineContent(this.activeRxLine, cfg, true);
   }
 
   private appendLine(direction: 'rx' | 'tx', text: string, tsMs: number): TermLineRecord {
@@ -545,18 +667,47 @@ export class TerminalComponent {
     this.jumpBtn.hidden = true;
   }
 
-  private handleRawKeydown(e: KeyboardEvent): void {
+  private lineEndingSeq(mode: LineEndingMode): number[] {
+    if (mode === 'crlf') return [0x0d, 0x0a];
+    if (mode === 'lf') return [0x0a];
+    return [0x0d];
+  }
+
+  private handleDirectPaste(e: ClipboardEvent): void {
     const cfg = this.currentCfg();
-    if (!cfg?.rawKeyMode) return;
-    if (e.ctrlKey && e.key.toLowerCase() === 'f') return;
+    if (!cfg || !(cfg.directTyping ?? true)) return;
+    const raw = e.clipboardData?.getData('text/plain');
+    if (!raw) return;
+    e.preventDefault();
+    const eol = cfg.lineEnding === 'crlf' ? '\r\n' : cfg.lineEnding === 'lf' ? '\n' : '\r';
+    const normalized = raw.replace(/\r\n|\n|\r/g, eol);
+    this.cb.onSendRaw(new TextEncoder().encode(normalized));
+  }
+
+  private handleDirectKeydown(e: KeyboardEvent): void {
+    const cfg = this.currentCfg();
+    if (!cfg || !(cfg.directTyping ?? true)) return;
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') return;
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'f') return;
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'l') return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'v') return;
+    // Allow Ctrl+1/2/3/4 tab switching shortcuts.
+    if (e.ctrlKey && !e.shiftKey && ['1', '2', '3', '4'].includes(e.key)) return;
+    // Smart Ctrl+C: copy if text is selected, otherwise send interrupt (0x03).
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'c') {
+      const sel = window.getSelection();
+      if (sel && sel.toString().length > 0) return;
+      e.preventDefault();
+      this.cb.onSendRaw(new Uint8Array([0x03]));
+      return;
+    }
 
     let bytes: number[] | null = null;
-    if (e.ctrlKey && e.key.length === 1) {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
       const code = e.key.toUpperCase().charCodeAt(0) - 64;
       if (code >= 1 && code <= 26) bytes = [code];
     } else if (e.key === 'Enter') {
-      bytes = [0x0d];
+      bytes = this.lineEndingSeq(cfg.lineEnding);
     } else if (e.key === 'Backspace') {
       bytes = [0x7f];
     } else if (e.key === 'Tab') {
@@ -571,6 +722,16 @@ export class TerminalComponent {
       bytes = [0x1b, 0x5b, 0x43];
     } else if (e.key === 'ArrowLeft') {
       bytes = [0x1b, 0x5b, 0x44];
+    } else if (e.key === 'Home') {
+      bytes = [0x1b, 0x5b, 0x48];
+    } else if (e.key === 'End') {
+      bytes = [0x1b, 0x5b, 0x46];
+    } else if (e.key === 'Delete') {
+      bytes = [0x1b, 0x5b, 0x33, 0x7e];
+    } else if (e.key === 'PageUp') {
+      bytes = [0x1b, 0x5b, 0x35, 0x7e];
+    } else if (e.key === 'PageDown') {
+      bytes = [0x1b, 0x5b, 0x36, 0x7e];
     } else if (e.key.length === 1 && !e.metaKey && !e.altKey) {
       bytes = Array.from(new TextEncoder().encode(e.key));
     }

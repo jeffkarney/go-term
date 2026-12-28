@@ -74,6 +74,7 @@ export interface TerminalConfig {
   ansiColors: boolean;
   showControlChars: boolean;
   rawKeyMode: boolean;
+  directTyping: boolean;
   fontSize: number;
   maxLines: number;
   commandHistory: string[];

@@ -162,3 +162,37 @@ func TestStoreConcurrentUpdates(t *testing.T) {
 		t.Fatalf("expected 16 ports saved, got %d", len(loaded.Ports))
 	}
 }
+
+func TestStoreMigrateV1ToV2EnablesDirectTyping(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	v1 := `{
+  "version": 1,
+  "defaults": { "terminal": { "rawKeyMode": false } },
+  "ports": {
+    "usb:10c4:ea71:abc:1.0": {
+      "terminal": { "lineEnding": "crlf", "rawKeyMode": false }
+    }
+  }
+}`
+	if err := os.WriteFile(path, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Version != CurrentSchemaVersion {
+		t.Fatalf("expected schema version %d, got %d", CurrentSchemaVersion, s.Version)
+	}
+	if !s.Defaults.Terminal.DirectTyping {
+		t.Fatalf("expected defaults.terminal.directTyping=true after v1 migration")
+	}
+	p := st.GetPortProfile("usb:10c4:ea71:abc:1.0")
+	if !p.Terminal.DirectTyping || p.Terminal.LineEnding != "crlf" {
+		t.Fatalf("unexpected migrated port profile: %+v", p.Terminal)
+	}
+}
