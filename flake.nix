@@ -26,14 +26,14 @@
             wails
             nodejs
             pkg-config
-          ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             gtk3
             webkitgtk_4_1
             glib
             libsoup_3
           ];
 
-          shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export GDK_BACKEND="''${GDK_BACKEND:-wayland,x11}"
             export WEBKIT_DISABLE_DMABUF_RENDERER="''${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
           '';
