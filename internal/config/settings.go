@@ -4,13 +4,52 @@ const CurrentSchemaVersion = 2
 
 // AppSettings holds all persisted application-wide and per-port settings.
 type AppSettings struct {
-	Version       int                    `json:"version"`
-	Window        WindowSettings         `json:"window"`
-	UI            UISettings             `json:"ui"`
-	Defaults      PortProfile            `json:"defaults"`
-	Ports         map[string]PortProfile `json:"ports"`
-	GlobalPackets []PacketPreset         `json:"globalPackets"`
-	VirtualPorts  []VirtualPortConfig    `json:"virtualPorts"`
+	Version       int                      `json:"version"`
+	Window        WindowSettings           `json:"window"`
+	UI            UISettings               `json:"ui"`
+	Defaults      PortProfile              `json:"defaults"`
+	Ports         map[string]PortProfile   `json:"ports"`
+	GlobalPackets []PacketPreset           `json:"globalPackets"`
+	VirtualPorts  []VirtualPortConfig      `json:"virtualPorts"`
+	Firmware      FirmwareConfig           `json:"firmware"`
+	I2C           map[string]I2CBusProfile `json:"i2c"`
+}
+
+// FirmwareSegment stores an additional flash address + file entry.
+type FirmwareSegment struct {
+	Address  string `json:"address"`
+	FilePath string `json:"filePath"`
+}
+
+// FirmwareConfig persists firmware uploader preferences across launches.
+type FirmwareConfig struct {
+	BoardID        string            `json:"boardId"`
+	Backend        string            `json:"backend"`
+	FilePath       string            `json:"filePath"`
+	ExtraSegments  []FirmwareSegment `json:"extraSegments"`
+	BaudRate       int               `json:"baudRate"`
+	Address        string            `json:"address"`
+	EraseFlash     bool              `json:"eraseFlash"`
+	Verify         bool              `json:"verify"`
+	Touch1200      bool              `json:"touch1200"`
+	ReconnectAfter bool              `json:"reconnectAfter"`
+	CustomCommand  string            `json:"customCommand"`
+	ToolPaths      map[string]string `json:"toolPaths"`
+}
+
+// I2CBusProfile persists scan and talk preferences for an I2C bus.
+type I2CBusProfile struct {
+	ScanMode       string `json:"scanMode"`
+	StartAddr      int    `json:"startAddr"`
+	EndAddr        int    `json:"endAddr"`
+	TargetAddr     int    `json:"targetAddr"`
+	ForceSlave     bool   `json:"forceSlave"`
+	TxFormat       string `json:"txFormat"`
+	TxPayload      string `json:"txPayload"`
+	ReadLen        int    `json:"readLen"`
+	DumpStart      int    `json:"dumpStart"`
+	DumpLen        int    `json:"dumpLen"`
+	PollIntervalMs int    `json:"pollIntervalMs"`
 }
 
 // VirtualPortConfig stores a user-defined virtual serial port and its live target mapping.
@@ -35,15 +74,18 @@ type WindowSettings struct {
 
 // UISettings stores workspace layout, active view, and theme preferences.
 type UISettings struct {
-	Theme           string  `json:"theme"` // "system" | "dark" | "light"
-	SidebarWidth    int     `json:"sidebarWidth"`
-	SelectedPortKey string  `json:"selectedPortKey"`
-	ActiveView      string  `json:"activeView"` // "terminal" | "binary" | "charts"
-	SplitView       bool    `json:"splitView"`
-	SplitRatio      float64 `json:"splitRatio"`
-	ShowSystemPorts bool    `json:"showSystemPorts"`
-	DemoPortEnabled bool    `json:"demoPortEnabled"`
-	PortFilter      string  `json:"portFilter"`
+	Theme                string  `json:"theme"` // "system" | "dark" | "light"
+	SidebarWidth         int     `json:"sidebarWidth"`
+	SelectedPortKey      string  `json:"selectedPortKey"`
+	SelectedResourceType string  `json:"selectedResourceType"` // "serial" | "i2c"
+	SelectedI2CKey       string  `json:"selectedI2cKey"`
+	ActiveView           string  `json:"activeView"` // "terminal" | "binary" | "charts" | "firmware"
+	SplitView            bool    `json:"splitView"`
+	SplitRatio           float64 `json:"splitRatio"`
+	ShowSystemPorts      bool    `json:"showSystemPorts"`
+	ShowDisplayI2C       bool    `json:"showDisplayI2c"`
+	DemoPortEnabled      bool    `json:"demoPortEnabled"`
+	PortFilter           string  `json:"portFilter"`
 }
 
 // PortProfile stores all remembered preferences for a specific serial device.
@@ -137,20 +179,34 @@ func DefaultAppSettings() AppSettings {
 			Maximized:   false,
 		},
 		UI: UISettings{
-			Theme:           "system",
-			SidebarWidth:    310,
-			SelectedPortKey: "",
-			ActiveView:      "terminal",
-			SplitView:       false,
-			SplitRatio:      0.52,
-			ShowSystemPorts: true,
-			DemoPortEnabled: false,
-			PortFilter:      "",
+			Theme:                "system",
+			SidebarWidth:         320,
+			SelectedPortKey:      "",
+			SelectedResourceType: "serial",
+			SelectedI2CKey:       "",
+			ActiveView:           "terminal",
+			SplitView:            false,
+			SplitRatio:           0.52,
+			ShowSystemPorts:      true,
+			ShowDisplayI2C:       false,
+			DemoPortEnabled:      false,
+			PortFilter:           "",
 		},
 		Defaults:      DefaultPortProfile(),
 		Ports:         make(map[string]PortProfile),
 		GlobalPackets: []PacketPreset{},
 		VirtualPorts:  []VirtualPortConfig{},
+		Firmware: FirmwareConfig{
+			BoardID:        "esp-auto",
+			Backend:        "esptool",
+			ExtraSegments:  []FirmwareSegment{},
+			BaudRate:       460800,
+			Address:        "0x0",
+			Verify:         true,
+			ReconnectAfter: true,
+			ToolPaths:      make(map[string]string),
+		},
+		I2C: make(map[string]I2CBusProfile),
 	}
 }
 
@@ -236,9 +292,14 @@ func (s *AppSettings) Normalize() {
 		s.UI.SidebarWidth = 640
 	}
 	switch s.UI.ActiveView {
-	case "terminal", "binary", "charts":
+	case "terminal", "binary", "charts", "firmware":
 	default:
 		s.UI.ActiveView = "terminal"
+	}
+	switch s.UI.SelectedResourceType {
+	case "serial", "i2c":
+	default:
+		s.UI.SelectedResourceType = "serial"
 	}
 	if s.UI.SplitRatio < 0.2 || s.UI.SplitRatio > 0.8 {
 		s.UI.SplitRatio = 0.52
@@ -256,6 +317,18 @@ func (s *AppSettings) Normalize() {
 	}
 	if s.VirtualPorts == nil {
 		s.VirtualPorts = []VirtualPortConfig{}
+	}
+	if s.Firmware.BoardID == "" {
+		s.Firmware.BoardID = "esp-auto"
+	}
+	if s.Firmware.ExtraSegments == nil {
+		s.Firmware.ExtraSegments = []FirmwareSegment{}
+	}
+	if s.Firmware.ToolPaths == nil {
+		s.Firmware.ToolPaths = make(map[string]string)
+	}
+	if s.I2C == nil {
+		s.I2C = make(map[string]I2CBusProfile)
 	}
 }
 
@@ -378,6 +451,15 @@ func (s AppSettings) Clone() AppSettings {
 	}
 	out.GlobalPackets = append([]PacketPreset{}, s.GlobalPackets...)
 	out.VirtualPorts = append([]VirtualPortConfig{}, s.VirtualPorts...)
+	out.Firmware.ExtraSegments = append([]FirmwareSegment{}, s.Firmware.ExtraSegments...)
+	out.Firmware.ToolPaths = make(map[string]string, len(s.Firmware.ToolPaths))
+	for k, v := range s.Firmware.ToolPaths {
+		out.Firmware.ToolPaths[k] = v
+	}
+	out.I2C = make(map[string]I2CBusProfile, len(s.I2C))
+	for k, v := range s.I2C {
+		out.I2C[k] = v
+	}
 	return out
 }
 

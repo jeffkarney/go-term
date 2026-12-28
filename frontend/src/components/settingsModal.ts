@@ -176,7 +176,7 @@ export class SettingsModalComponent {
       ['Ctrl+Shift+C', 'Connect / Disconnect selected port'],
       ['Ctrl+F', 'Search terminal output'],
       ['Ctrl+L', 'Clear active terminal / chart view'],
-      ['Ctrl+1 / 2 / 3', 'Switch to Terminal / Binary / Charts'],
+      ['Ctrl+1 / 2 / 3 / 4', 'Switch to Terminal / Binary / Charts / Firmware'],
       ['Up / Down', 'Navigate terminal command history'],
     ]) {
       const kbd = document.createElement('kbd');

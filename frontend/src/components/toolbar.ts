@@ -16,6 +16,8 @@ export interface ToolbarCallbacks {
   onSelectView: (view: ViewMode) => void;
   onToggleSplit: () => void;
   onDismissError: () => void;
+  onRemapVirtualPort: (id: string, targetKey: string, targetName: string, autoOpen: boolean) => Promise<void>;
+  onCopyText: (text: string) => void;
 }
 
 export class ToolbarComponent {
@@ -41,6 +43,7 @@ export class ToolbarComponent {
   private readonly txStatsEl: HTMLElement;
   private readonly tabs: HTMLButtonElement[] = [];
   private readonly splitBtn: HTMLButtonElement;
+  private readonly vpBar: HTMLElement;
   private readonly errBanner: HTMLElement;
   private readonly errText: HTMLElement;
   private readonly state: AppState;
@@ -72,7 +75,6 @@ export class ToolbarComponent {
     this.connectBtn.textContent = 'Connect';
     this.connectBtn.addEventListener('click', () => this.cb.onToggleConnect());
 
-    // Baud rate
     const baudGroup = this.makeGroup('Baud');
     this.baudSelect = document.createElement('select');
     this.baudSelect.className = 'select';
@@ -119,7 +121,6 @@ export class ToolbarComponent {
     });
     baudGroup.append(this.baudSelect, this.customBaudInput);
 
-    // Data bits
     const dataGroup = this.makeGroup('Data');
     this.dataBitsSelect = this.makeSelect(['5', '6', '7', '8'], 'Data bits');
     this.dataBitsSelect.addEventListener('change', () => {
@@ -128,16 +129,9 @@ export class ToolbarComponent {
     });
     dataGroup.append(this.dataBitsSelect);
 
-    // Parity
     const parityGroup = this.makeGroup('Parity');
     this.paritySelect = this.makeSelect(
-      [
-        ['none', 'None'],
-        ['odd', 'Odd'],
-        ['even', 'Even'],
-        ['mark', 'Mark'],
-        ['space', 'Space'],
-      ],
+      [['none', 'None'], ['odd', 'Odd'], ['even', 'Even'], ['mark', 'Mark'], ['space', 'Space']],
       'Parity'
     );
     this.paritySelect.addEventListener('change', () => {
@@ -146,7 +140,6 @@ export class ToolbarComponent {
     });
     parityGroup.append(this.paritySelect);
 
-    // Stop bits
     const stopGroup = this.makeGroup('Stop');
     this.stopBitsSelect = this.makeSelect(['1', '1.5', '2'], 'Stop bits');
     this.stopBitsSelect.addEventListener('change', () => {
@@ -155,14 +148,9 @@ export class ToolbarComponent {
     });
     stopGroup.append(this.stopBitsSelect);
 
-    // Flow control
     const flowGroup = this.makeGroup('Flow');
     this.flowSelect = this.makeSelect(
-      [
-        ['none', 'None'],
-        ['rtscts', 'RTS/CTS'],
-        ['xonxoff', 'XON/XOFF'],
-      ],
+      [['none', 'None'], ['rtscts', 'RTS/CTS'], ['xonxoff', 'XON/XOFF']],
       'Flow control'
     );
     this.flowSelect.addEventListener('change', () => {
@@ -235,7 +223,6 @@ export class ToolbarComponent {
 
     leftGroup.append(this.dtrBtn, this.rtsBtn, this.breakBtn, leds, autoLabel, stats);
 
-    // Right side: Accessible Tabs + Split toggle
     const rightGroup = document.createElement('div');
     rightGroup.className = 'toolbar-group';
 
@@ -248,6 +235,7 @@ export class ToolbarComponent {
       { id: 'terminal', label: 'Terminal' },
       { id: 'binary', label: 'Binary / Hex' },
       { id: 'charts', label: 'Charts' },
+      { id: 'firmware', label: 'Firmware' },
     ];
     for (const def of tabDefs) {
       const tab = document.createElement('button');
@@ -273,6 +261,11 @@ export class ToolbarComponent {
     rightGroup.append(tablist, this.splitBtn);
     row2.append(leftGroup, rightGroup);
 
+    // Virtual port dynamic routing bar
+    this.vpBar = document.createElement('div');
+    this.vpBar.className = 'toolbar-row secondary vp-routing-bar';
+    this.vpBar.hidden = true;
+
     // Error banner
     this.errBanner = document.createElement('div');
     this.errBanner.className = 'error-banner';
@@ -285,7 +278,7 @@ export class ToolbarComponent {
     dismissBtn.addEventListener('click', () => this.cb.onDismissError());
     this.errBanner.append(this.errText, dismissBtn);
 
-    this.el.append(row1, row2, this.errBanner);
+    this.el.append(row1, row2, this.vpBar, this.errBanner);
   }
 
   private currentSerial(): SerialConfig | null {
@@ -332,7 +325,7 @@ export class ToolbarComponent {
   }
 
   private handleTabKey(e: KeyboardEvent, current: ViewMode): void {
-    const views: ViewMode[] = ['terminal', 'binary', 'charts'];
+    const views: ViewMode[] = ['terminal', 'binary', 'charts', 'firmware'];
     const idx = views.indexOf(current);
     let next = -1;
     if (e.key === 'ArrowRight') next = (idx + 1) % views.length;
@@ -346,6 +339,82 @@ export class ToolbarComponent {
     }
   }
 
+  private renderVirtualRoutingBar(): void {
+    const vp = this.state.selectedVirtualPort;
+    if (!vp) {
+      this.vpBar.hidden = true;
+      return;
+    }
+    this.vpBar.hidden = false;
+    this.vpBar.textContent = '';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'field-label';
+    lbl.textContent = 'Virtual Route';
+
+    const osChip = document.createElement('span');
+    osChip.className = 'chip usb-id';
+    osChip.textContent = vp.osPath || 'In-app tap';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn sm';
+    copyBtn.textContent = 'Copy Path';
+    copyBtn.addEventListener('click', () => this.cb.onCopyText(vp.symlinkPath || vp.osPath));
+
+    const mapLbl = document.createElement('span');
+    mapLbl.className = 'field-label';
+    mapLbl.textContent = 'Mapped To →';
+
+    const sel = document.createElement('select');
+    sel.className = 'select sm';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'Unmapped (standalone)';
+    noneOpt.dataset.portName = '';
+    sel.append(noneOpt);
+    for (const p of this.state.ports) {
+      if (p.key === vp.key) continue;
+      const opt = document.createElement('option');
+      opt.value = p.key;
+      opt.dataset.portName = p.name;
+      opt.textContent = p.key.startsWith('vport:')
+        ? `${p.product || p.name} (virtual)`
+        : `${p.name} — ${p.displayName}`;
+      sel.append(opt);
+    }
+    sel.value = vp.targetKey;
+    sel.addEventListener('change', () => {
+      const opt = sel.selectedOptions[0];
+      void this.cb.onRemapVirtualPort(vp.id, sel.value, opt?.dataset.portName ?? '', vp.autoOpenTarget);
+    });
+
+    const autoLbl = document.createElement('label');
+    autoLbl.className = 'check-label';
+    const autoCheck = document.createElement('input');
+    autoCheck.type = 'checkbox';
+    autoCheck.checked = vp.autoOpenTarget;
+    autoCheck.addEventListener('change', () => {
+      void this.cb.onRemapVirtualPort(vp.id, vp.targetKey, vp.targetName, autoCheck.checked);
+    });
+    autoLbl.append(autoCheck, document.createTextNode('Auto-open target'));
+
+    this.vpBar.append(lbl, osChip, copyBtn, mapLbl, sel, autoLbl);
+
+    if (vp.symlinkPath) {
+      const sym = document.createElement('span');
+      sym.className = 'chip';
+      sym.textContent = `link: ${vp.symlinkPath}`;
+      this.vpBar.append(sym);
+    }
+    if (vp.mappedChildren.length > 0) {
+      const ch = document.createElement('span');
+      ch.className = 'chip';
+      ch.textContent = `children: ${vp.mappedChildren.join(', ')}`;
+      this.vpBar.append(ch);
+    }
+  }
+
   render(): void {
     const port = this.state.selectedPort;
     const ui = this.state.settings.ui;
@@ -356,6 +425,8 @@ export class ToolbarComponent {
       tab.tabIndex = active || (ui.splitView && tab.dataset.view === 'terminal') ? 0 : -1;
     }
     this.splitBtn.classList.toggle('active', ui.splitView);
+
+    this.renderVirtualRoutingBar();
 
     if (!port) {
       this.portTitleEl.textContent = 'No Port Selected';
@@ -371,7 +442,7 @@ export class ToolbarComponent {
     const reconnecting = !!status?.reconnecting;
     const cfg = this.state.getProfile(port.key).serial;
 
-    this.portTitleEl.textContent = port.name;
+    this.portTitleEl.textContent = port.key.startsWith('vport:') ? port.product || port.name : port.name;
     this.statusDotEl.className = 'status-dot';
     if (connected) this.statusDotEl.classList.add('connected');
     else if (reconnecting) this.statusDotEl.classList.add('reconnecting');

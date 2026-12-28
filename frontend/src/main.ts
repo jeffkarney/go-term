@@ -2,12 +2,14 @@ import './styles/main.css';
 import { api } from './api';
 import { BinaryComponent } from './components/binary';
 import { ChartsComponent } from './components/charts';
+import { FirmwareComponent } from './components/firmware';
+import { I2CComponent } from './components/i2c';
 import { SettingsModalComponent } from './components/settingsModal';
 import { SidebarComponent } from './components/sidebar';
 import { TerminalComponent } from './components/terminal';
 import { ToolbarComponent } from './components/toolbar';
 import { AppState, applyThemeMeta } from './state';
-import type { PortInfo, SerialConfig, ViewMode } from './types';
+import type { I2CBusInfo, PortInfo, SerialConfig, ViewMode, VirtualPortConfig } from './types';
 
 class GoTermApp {
   private readonly state = new AppState();
@@ -18,6 +20,8 @@ class GoTermApp {
   private terminal!: TerminalComponent;
   private binary!: BinaryComponent;
   private charts!: ChartsComponent;
+  private firmware!: FirmwareComponent;
+  private i2cView!: I2CComponent;
   private settingsModal!: SettingsModalComponent;
   private workspaceBody!: HTMLElement;
   private emptyWorkspace!: HTMLElement;
@@ -30,23 +34,32 @@ class GoTermApp {
   }
 
   async init(): Promise<void> {
-    const [settings, configPath, ports, statuses] = await Promise.all([
+    const [settings, configPath, ports, vports, buses, statuses, boards, tools, drives] = await Promise.all([
       api.getSettings(),
       api.getConfigPath(),
       api.listPorts(),
+      api.listVirtualPorts(),
+      api.listI2CBuses(),
       api.getAllSessionStatuses(),
+      api.listBoardPresets(),
+      api.detectFlashTools(),
+      api.detectUF2Drives(),
     ]);
 
     this.state.settings = settings;
     this.state.configPath = configPath;
     this.state.ports = ports ?? [];
+    this.state.virtualPorts = vports ?? [];
+    this.state.i2cBuses = buses ?? [];
+    this.state.boardPresets = boards ?? [];
+    this.state.flashTools = tools ?? [];
+    this.state.uf2Drives = drives ?? [];
     for (const st of statuses ?? []) {
       this.state.statuses.set(st.portKey, st);
     }
 
     applyThemeMeta(settings.ui.theme);
 
-    // React to OS theme changes while in system mode (do not clear stored override).
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
       if (this.state.settings.ui.theme === 'system') {
         this.charts?.requestDraw();
@@ -56,10 +69,12 @@ class GoTermApp {
     this.buildShell();
     this.wireEvents();
 
-    // Auto-select remembered port if available, else first port.
-    const remembered = this.state.settings.ui.selectedPortKey;
-    if (remembered && this.state.ports.some((p) => p.key === remembered)) {
-      await this.selectPort(remembered, false);
+    // Restore remembered selection cleanly.
+    const ui = this.state.settings.ui;
+    if (ui.selectedResourceType === 'i2c' && ui.selectedI2cKey && this.state.i2cBuses.some((b) => b.key === ui.selectedI2cKey)) {
+      this.renderAll();
+    } else if (ui.selectedPortKey && this.state.ports.some((p) => p.key === ui.selectedPortKey)) {
+      await this.selectPort(ui.selectedPortKey, false);
     } else if (this.state.ports.length > 0) {
       await this.selectPort(this.state.ports[0].key, true);
     } else {
@@ -76,9 +91,15 @@ class GoTermApp {
 
     this.sidebar = new SidebarComponent(this.state, {
       onSelectPort: (p) => void this.selectPort(p.key, true),
-      onRefresh: () => void this.refreshPorts(),
+      onSelectI2C: (bus) => this.selectI2CBus(bus),
+      onRefresh: () => void this.refreshAllDevices(),
       onToggleShowSystem: (show) => {
         this.state.settings.ui.showSystemPorts = show;
+        this.state.scheduleSaveSettings();
+        this.sidebar.render();
+      },
+      onToggleShowDisplayI2C: (show) => {
+        this.state.settings.ui.showDisplayI2c = show;
         this.state.scheduleSaveSettings();
         this.sidebar.render();
       },
@@ -89,6 +110,10 @@ class GoTermApp {
         this.sidebar.render();
       },
       onOpenSettings: () => this.settingsModal.open(),
+      onCreateVirtualPort: (cfg) => this.createVirtualPort(cfg),
+      onDeleteVirtualPort: (id) => this.deleteVirtualPort(id),
+      onRemapVirtualPort: (id, tk, tn, auto) => this.remapVirtualPort(id, tk, tn, auto),
+      onCopyText: (txt) => void this.copyText(txt),
     });
 
     const sidebarResizer = document.createElement('div');
@@ -115,14 +140,16 @@ class GoTermApp {
           this.sidebar.render();
         }
       },
+      onRemapVirtualPort: (id, tk, tn, auto) => this.remapVirtualPort(id, tk, tn, auto),
+      onCopyText: (txt) => void this.copyText(txt),
     });
 
     this.emptyWorkspace = document.createElement('div');
     this.emptyWorkspace.className = 'empty-workspace';
     const emptyH = document.createElement('h2');
-    emptyH.textContent = 'Select a serial port to begin';
+    emptyH.textContent = 'Select a serial port or I2C interface';
     const emptyP = document.createElement('p');
-    emptyP.textContent = 'Choose a device from the left column, or enable Demo Port to preview terminal, binary hex, and live charting.';
+    emptyP.textContent = 'Choose a device from the left column, create a Virtual Serial Port, or enable Demo Port to preview terminal, binary hex, live charts, firmware tools, and I2C.';
     this.emptyWorkspace.append(emptyH, emptyP);
 
     this.workspaceBody = document.createElement('div');
@@ -184,7 +211,67 @@ class GoTermApp {
       onExportPNG: (name, bytes) => void this.saveBinaryFile(name, bytes),
     });
 
-    this.workspaceBody.append(this.terminal.el, this.splitResizer, this.binary.el, this.charts.el);
+    this.firmware = new FirmwareComponent(this.state, {
+      onConfigChange: (cfg) => {
+        this.state.settings.firmware = cfg;
+        this.state.scheduleSaveSettings();
+      },
+      onPickFile: () => api.pickFirmwareFile(),
+      onRefreshTools: async () => {
+        this.state.flashTools = (await api.detectFlashTools()) ?? [];
+        this.firmware.syncControls();
+        this.toast('Refreshed flasher tools', 'ok');
+      },
+      onRefreshDrives: async () => {
+        this.state.uf2Drives = (await api.detectUF2Drives()) ?? [];
+        this.firmware.syncControls();
+        this.toast(`Found ${this.state.uf2Drives.length} UF2 drive(s)`, 'ok');
+      },
+      onStartFlash: async (req, reconnectAfter) => {
+        try {
+          await api.startFirmwareFlash(req, reconnectAfter);
+        } catch (err) {
+          this.toast(`Flash error: ${err}`, 'err');
+        }
+      },
+      onCancelFlash: async () => {
+        await api.cancelFirmwareFlash();
+        this.toast('Cancelled firmware job', 'ok');
+      },
+      onDetectChip: async (req) => {
+        try {
+          await api.detectTargetChip(req);
+        } catch (err) {
+          this.toast(`Detect error: ${err}`, 'err');
+        }
+      },
+      onEraseChip: async (req) => {
+        try {
+          await api.eraseTargetChip(req);
+        } catch (err) {
+          this.toast(`Erase error: ${err}`, 'err');
+        }
+      },
+    });
+
+    this.i2cView = new I2CComponent(this.state, {
+      onProfileChange: (busKey, profile) => {
+        this.state.settings.i2c[busKey] = profile;
+        this.state.scheduleSaveSettings();
+      },
+      onScan: (busId, mode, start, end) => api.scanI2CBus(busId, mode, start, end),
+      onTransfer: (req) => api.i2cTransfer(req),
+      onDumpRegisters: (busId, addr, startReg, count, force) => api.i2cDumpRegisters(busId, addr, startReg, count, force),
+      onExportText: (name, content) => void this.saveTextFile(name, content),
+    });
+
+    this.workspaceBody.append(
+      this.terminal.el,
+      this.splitResizer,
+      this.binary.el,
+      this.charts.el,
+      this.firmware.el
+    );
 
     this.settingsModal = new SettingsModalComponent(this.state, {
       onThemeChange: (theme) => {
@@ -197,7 +284,7 @@ class GoTermApp {
       onResetAll: () => void this.resetAllSettings(),
     });
 
-    mainPane.append(this.toolbar.el, this.emptyWorkspace, this.workspaceBody);
+    mainPane.append(this.toolbar.el, this.emptyWorkspace, this.workspaceBody, this.i2cView.el);
     shell.append(this.sidebar.el, sidebarResizer, mainPane, this.settingsModal.el, this.toastContainer);
     this.root.textContent = '';
     this.root.append(shell);
@@ -209,6 +296,20 @@ class GoTermApp {
       this.sidebar.render();
       this.toolbar.render();
       this.syncWorkspaceVisibility();
+    });
+
+    api.onVPortsUpdated((vports) => {
+      this.state.virtualPorts = vports ?? [];
+      this.sidebar.render();
+      this.toolbar.render();
+    });
+
+    api.onI2CUpdated((buses) => {
+      this.state.i2cBuses = buses ?? [];
+      this.sidebar.render();
+      if (this.state.settings.ui.selectedResourceType === 'i2c') {
+        this.i2cView.render();
+      }
     });
 
     api.onSerialStatus((st) => {
@@ -227,7 +328,7 @@ class GoTermApp {
         st.txBytes = ev.txBytes;
       }
       this.sidebar.pulseActivity();
-      if (ev.portKey === this.state.settings.ui.selectedPortKey) {
+      if (ev.portKey === this.state.settings.ui.selectedPortKey && this.state.settings.ui.selectedResourceType === 'serial') {
         this.terminal.enqueueChunks(decoded);
         this.binary.appendChunks(decoded);
         this.toolbar.render();
@@ -236,20 +337,77 @@ class GoTermApp {
 
     api.onSerialChart((ev) => {
       this.state.appendChartPoints(ev.portKey, ev.points);
-      if (ev.portKey === this.state.settings.ui.selectedPortKey) {
+      if (ev.portKey === this.state.settings.ui.selectedPortKey && this.state.settings.ui.selectedResourceType === 'serial') {
         this.charts.notifyNewData();
       }
     });
+
+    api.onFirmwareLog((ev) => this.firmware.appendLog(ev));
+    api.onFirmwareProgress((ev) => this.firmware.updateProgress(ev));
   }
 
-  private async refreshPorts(): Promise<void> {
+  private async refreshAllDevices(): Promise<void> {
     try {
+      const [ports, vports, buses] = await Promise.all([
+        api.listPorts(),
+        api.listVirtualPorts(),
+        api.listI2CBuses(),
+      ]);
+      this.state.ports = ports ?? [];
+      this.state.virtualPorts = vports ?? [];
+      this.state.i2cBuses = buses ?? [];
+      this.sidebar.render();
+      this.toolbar.render();
+      if (this.state.settings.ui.selectedResourceType === 'i2c') {
+        this.i2cView.render();
+      }
+      this.toast('Refreshed serial ports & I2C buses', 'ok');
+    } catch (err) {
+      this.toast(`Refresh failed: ${err}`, 'err');
+    }
+  }
+
+  private async createVirtualPort(cfg: VirtualPortConfig): Promise<void> {
+    try {
+      const info = await api.createVirtualPort(cfg);
+      this.state.virtualPorts = (await api.listVirtualPorts()) ?? [];
+      this.state.ports = (await api.listPorts()) ?? [];
+      this.toast(`Created virtual port ${info.name}${info.osPath ? ' (' + info.osPath + ')' : ''}`, 'ok');
+      await this.selectPort(info.key, true);
+    } catch (err) {
+      this.toast(`Create virtual port failed: ${err}`, 'err');
+    }
+  }
+
+  private async deleteVirtualPort(id: string): Promise<void> {
+    try {
+      await api.deleteVirtualPort(id);
+      this.state.virtualPorts = (await api.listVirtualPorts()) ?? [];
+      this.state.ports = (await api.listPorts()) ?? [];
+      if (this.state.settings.ui.selectedPortKey === `vport:${id}`) {
+        this.state.settings.ui.selectedPortKey = this.state.ports[0]?.key ?? '';
+        this.state.scheduleSaveSettings();
+      }
+      this.renderAll();
+      this.toast('Deleted virtual port', 'ok');
+    } catch (err) {
+      this.toast(`Delete failed: ${err}`, 'err');
+    }
+  }
+
+  private async remapVirtualPort(id: string, targetKey: string, targetName: string, autoOpen: boolean): Promise<void> {
+    try {
+      const info = await api.remapVirtualPort(id, targetKey, targetName, autoOpen);
+      this.state.virtualPorts = (await api.listVirtualPorts()) ?? [];
       this.state.ports = (await api.listPorts()) ?? [];
       this.sidebar.render();
       this.toolbar.render();
-      this.toast('Refreshed serial port list', 'ok');
+      const dest = info.targetName || info.targetKey || 'unmapped';
+      this.toast(`Remapped ${info.name} → ${dest}`, 'ok');
     } catch (err) {
-      this.toast(`Failed to list ports: ${err}`, 'err');
+      this.toast(`Remap failed: ${err}`, 'err');
+      this.sidebar.render();
+      this.toolbar.render();
     }
   }
 
@@ -257,9 +415,11 @@ class GoTermApp {
     try {
       this.state.settings.ui.demoPortEnabled = enabled;
       const ports = (await api.setDemoPortEnabled(enabled)) ?? [];
+      const buses = (await api.listI2CBuses()) ?? [];
       this.state.ports = ports;
+      this.state.i2cBuses = buses;
       if (enabled) {
-        const demo = ports.find((p) => p.isVirtual);
+        const demo = ports.find((p) => p.key === 'virtual:demo:telemetry');
         if (demo) {
           await this.selectPort(demo.key, true);
         }
@@ -273,11 +433,19 @@ class GoTermApp {
     }
   }
 
+  private selectI2CBus(bus: I2CBusInfo): void {
+    this.state.settings.ui.selectedResourceType = 'i2c';
+    this.state.settings.ui.selectedI2cKey = bus.key;
+    this.state.scheduleSaveSettings();
+    this.renderAll();
+  }
+
   private async selectPort(portKey: string, persist: boolean): Promise<void> {
     const prevKey = this.state.settings.ui.selectedPortKey;
     if (prevKey && prevKey !== portKey) {
       this.state.scheduleSaveProfile(prevKey, true);
     }
+    this.state.settings.ui.selectedResourceType = 'serial';
     this.state.settings.ui.selectedPortKey = portKey;
     if (persist) {
       this.state.scheduleSaveSettings();
@@ -285,10 +453,8 @@ class GoTermApp {
 
     try {
       const snap = await api.getSessionSnapshot(portKey);
-      if (snap?.status) {
-        if (snap.status.connected || snap.status.reconnecting || snap.status.error) {
-          this.state.statuses.set(portKey, snap.status);
-        }
+      if (snap?.status && (snap.status.connected || snap.status.reconnecting || snap.status.error)) {
+        this.state.statuses.set(portKey, snap.status);
       }
       this.state.replaceBufferFromSnapshot(portKey, snap?.chunks ?? [], snap?.points ?? []);
     } catch {
@@ -463,11 +629,22 @@ class GoTermApp {
     }
   }
 
+  private async copyText(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast(`Copied ${text}`, 'ok');
+    } catch {
+      this.toast(text, 'ok');
+    }
+  }
+
   private async resetAllSettings(): Promise<void> {
     try {
       this.state.settings = await api.resetSettings();
       applyThemeMeta(this.state.settings.ui.theme);
       this.state.ports = (await api.listPorts()) ?? [];
+      this.state.virtualPorts = (await api.listVirtualPorts()) ?? [];
+      this.state.i2cBuses = (await api.listI2CBuses()) ?? [];
       this.renderAll();
       this.toast('Reset all settings to defaults', 'ok');
     } catch (err) {
@@ -483,6 +660,7 @@ class GoTermApp {
     this.toolbar.render();
     if (view === 'binary') this.binary.rebuildFromState();
     if (view === 'charts') this.charts.requestDraw();
+    if (view === 'firmware') this.firmware.syncControls();
   }
 
   private toggleSplitView(): void {
@@ -496,9 +674,13 @@ class GoTermApp {
   }
 
   private syncWorkspaceVisibility(): void {
-    const hasPort = !!this.state.selectedPort;
-    this.emptyWorkspace.hidden = hasPort;
-    this.workspaceBody.hidden = !hasPort;
+    const isI2C = this.state.settings.ui.selectedResourceType === 'i2c' && !!this.state.selectedI2CBus;
+    const hasPort = !isI2C && !!this.state.selectedPort;
+
+    this.toolbar.el.hidden = isI2C;
+    this.i2cView.el.hidden = !isI2C;
+    this.emptyWorkspace.hidden = isI2C || hasPort;
+    this.workspaceBody.hidden = isI2C || !hasPort;
   }
 
   private syncViewLayout(): void {
@@ -511,6 +693,7 @@ class GoTermApp {
       this.terminal.el.hidden = false;
       this.charts.el.hidden = false;
       this.binary.el.hidden = true;
+      this.firmware.el.hidden = true;
       const ratioPct = Math.round(ui.splitRatio * 100);
       this.terminal.el.style.flex = `0 0 calc(${ratioPct}% - 2px)`;
       this.charts.el.style.flex = `1 1 0%`;
@@ -520,21 +703,29 @@ class GoTermApp {
       this.terminal.el.hidden = ui.activeView !== 'terminal';
       this.binary.el.hidden = ui.activeView !== 'binary';
       this.charts.el.hidden = ui.activeView !== 'charts';
+      this.firmware.el.hidden = ui.activeView !== 'firmware';
     }
   }
 
   private renderAll(): void {
     this.sidebar.render();
-    this.toolbar.render();
     this.syncWorkspaceVisibility();
+    if (this.state.settings.ui.selectedResourceType === 'i2c' && this.state.selectedI2CBus) {
+      this.i2cView.render();
+      return;
+    }
+    this.toolbar.render();
     this.syncViewLayout();
     this.terminal.rebuildFromState();
     this.binary.rebuildFromState();
     this.charts.rebuildFromState();
+    this.firmware.syncControls();
   }
 
   private handleGlobalShortcut(e: KeyboardEvent): void {
     if (this.settingsModal.el.open) return;
+    if (this.state.settings.ui.selectedResourceType === 'i2c') return;
+
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       void this.toggleConnect();
@@ -565,6 +756,9 @@ class GoTermApp {
     } else if (e.ctrlKey && !e.shiftKey && e.key === '3') {
       e.preventDefault();
       this.selectView('charts');
+    } else if (e.ctrlKey && !e.shiftKey && e.key === '4') {
+      e.preventDefault();
+      this.selectView('firmware');
     }
   }
 
@@ -619,7 +813,7 @@ class GoTermApp {
     el.className = `toast ${kind}`;
     el.textContent = msg;
     this.toastContainer.append(el);
-    window.setTimeout(() => el.remove(), kind === 'err' ? 4500 : 2200);
+    window.setTimeout(() => el.remove(), kind === 'err' ? 4500 : 2400);
   }
 }
 

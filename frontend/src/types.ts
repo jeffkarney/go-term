@@ -1,5 +1,6 @@
 export type ThemeMode = 'system' | 'dark' | 'light';
-export type ViewMode = 'terminal' | 'binary' | 'charts';
+export type ViewMode = 'terminal' | 'binary' | 'charts' | 'firmware';
+export type ResourceType = 'serial' | 'i2c';
 export type ParityMode = 'none' | 'odd' | 'even' | 'mark' | 'space';
 export type StopBitsMode = '1' | '1.5' | '2';
 export type FlowControlMode = 'none' | 'rtscts' | 'xonxoff';
@@ -31,6 +32,31 @@ export interface PortInfo {
   productName: string;
 }
 
+export interface VirtualPortConfig {
+  id: string;
+  name: string;
+  symlinkPath: string;
+  targetKey: string;
+  targetName: string;
+  autoOpenTarget: boolean;
+}
+
+export interface VirtualPortInfo {
+  id: string;
+  name: string;
+  key: string;
+  osPath: string;
+  symlinkPath: string;
+  targetKey: string;
+  targetName: string;
+  autoOpenTarget: boolean;
+  active: boolean;
+  error: string;
+  rxBytes: number;
+  txBytes: number;
+  mappedChildren: string[];
+}
+
 export interface WindowSettings {
   width: number;
   height: number;
@@ -44,10 +70,13 @@ export interface UISettings {
   theme: ThemeMode;
   sidebarWidth: number;
   selectedPortKey: string;
+  selectedResourceType: ResourceType;
+  selectedI2cKey: string;
   activeView: ViewMode;
   splitView: boolean;
   splitRatio: number;
   showSystemPorts: boolean;
+  showDisplayI2c: boolean;
   demoPortEnabled: boolean;
   portFilter: string;
 }
@@ -126,6 +155,40 @@ export interface PortProfile {
   chart: ChartConfig;
 }
 
+export interface FirmwareSegment {
+  address: string;
+  filePath: string;
+}
+
+export interface FirmwareConfig {
+  boardId: string;
+  backend: string;
+  filePath: string;
+  extraSegments: FirmwareSegment[];
+  baudRate: number;
+  address: string;
+  eraseFlash: boolean;
+  verify: boolean;
+  touch1200: boolean;
+  reconnectAfter: boolean;
+  customCommand: string;
+  toolPaths: Record<string, string>;
+}
+
+export interface I2CBusProfile {
+  scanMode: string;
+  startAddr: number;
+  endAddr: number;
+  targetAddr: number;
+  forceSlave: boolean;
+  txFormat: BinaryTxFormat;
+  txPayload: string;
+  readLen: number;
+  dumpStart: number;
+  dumpLen: number;
+  pollIntervalMs: number;
+}
+
 export interface AppSettings {
   version: number;
   window: WindowSettings;
@@ -133,6 +196,9 @@ export interface AppSettings {
   defaults: PortProfile;
   ports: Record<string, PortProfile>;
   globalPackets: PacketPreset[];
+  virtualPorts: VirtualPortConfig[];
+  firmware: FirmwareConfig;
+  i2c: Record<string, I2CBusProfile>;
 }
 
 export interface ModemStatus {
@@ -189,4 +255,140 @@ export interface DataBatchEvent {
 export interface ChartBatchEvent {
   portKey: string;
   points: DataPoint[];
+}
+
+// Firmware types
+export interface BoardPreset {
+  id: string;
+  name: string;
+  family: string;
+  chipArg: string;
+  backends: string[];
+  defaultAddress: string;
+  defaultBaud: number;
+  fileExtensions: string[];
+  usbVids: string[];
+  notes: string;
+}
+
+export interface ToolStatus {
+  id: string;
+  name: string;
+  available: boolean;
+  path: string;
+  version: string;
+  majorVersion: number;
+  builtin: boolean;
+}
+
+export interface UF2Drive {
+  path: string;
+  model: string;
+  boardId: string;
+  info: string;
+}
+
+export interface FlashRequest {
+  boardId: string;
+  backend: string;
+  portName: string;
+  uf2Drive: string;
+  filePath: string;
+  extraSegments: FirmwareSegment[];
+  baudRate: number;
+  address: string;
+  eraseFlash: boolean;
+  verify: boolean;
+  touch1200: boolean;
+  customCommand: string;
+  toolPaths: Record<string, string>;
+}
+
+export interface FirmwareLogEvent {
+  stream: 'stdout' | 'stderr' | 'info' | 'error';
+  line: string;
+}
+
+export interface FirmwareProgressEvent {
+  running: boolean;
+  percent: number;
+  stage: string;
+  error: string;
+  done: boolean;
+}
+
+// I2C types
+export interface I2CKernelDevice {
+  addr: number;
+  hex: string;
+  name: string;
+  driver: string;
+}
+
+export interface I2CBusInfo {
+  id: string;
+  key: string;
+  name: string;
+  devPath: string;
+  category: string;
+  isVirtual: boolean;
+  accessible: boolean;
+  accessHint: string;
+  vid: string;
+  pid: string;
+  manufacturer: string;
+  product: string;
+  capabilities: string[];
+  kernelDevices: I2CKernelDevice[];
+}
+
+export interface I2CScannedDevice {
+  addr: number;
+  hex: string;
+  status: 'found' | 'kernel_busy' | 'empty' | 'error';
+  driver: string;
+  candidates: string[];
+  error: string;
+}
+
+export interface I2CScanResult {
+  busId: string;
+  mode: string;
+  startAddr: number;
+  endAddr: number;
+  devices: I2CScannedDevice[];
+  foundCount: number;
+  busyCount: number;
+  durationMs: number;
+}
+
+export interface I2CTransferRequest {
+  busId: string;
+  addr: number;
+  op: 'write' | 'read' | 'write_read';
+  writeHex: string;
+  readLen: number;
+  force: boolean;
+}
+
+export interface I2CTransferResult {
+  busId: string;
+  addr: number;
+  op: string;
+  written: number;
+  readData: number[] | string;
+  readHex: string;
+  readAscii: string;
+  durationUs: number;
+  error: string;
+}
+
+export interface I2CRegisterDumpResult {
+  busId: string;
+  addr: number;
+  startReg: number;
+  count: number;
+  data: number[] | string;
+  hex: string;
+  error: string;
 }

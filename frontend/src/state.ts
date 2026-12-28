@@ -1,12 +1,18 @@
 import { api } from './api';
 import type {
   AppSettings,
+  BoardPreset,
   DataPoint,
+  I2CBusInfo,
+  I2CBusProfile,
   PortInfo,
   PortProfile,
   RawChunk,
   StatusSnapshot,
   ThemeMode,
+  ToolStatus,
+  UF2Drive,
+  VirtualPortInfo,
 } from './types';
 import { base64ToBytes } from './utils/binary';
 
@@ -42,6 +48,22 @@ export function cloneProfile(p: PortProfile): PortProfile {
   };
 }
 
+export function defaultI2CBusProfile(): I2CBusProfile {
+  return {
+    scanMode: 'auto',
+    startAddr: 0x03,
+    endAddr: 0x77,
+    targetAddr: 0x76,
+    forceSlave: false,
+    txFormat: 'hex',
+    txPayload: 'D0',
+    readLen: 1,
+    dumpStart: 0,
+    dumpLen: 256,
+    pollIntervalMs: 1000,
+  };
+}
+
 export function applyThemeMeta(theme: ThemeMode): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
   const value = theme === 'light' || theme === 'dark' ? theme : 'light dark';
@@ -69,6 +91,11 @@ export class AppState {
   settings!: AppSettings;
   configPath = '';
   ports: PortInfo[] = [];
+  virtualPorts: VirtualPortInfo[] = [];
+  i2cBuses: I2CBusInfo[] = [];
+  boardPresets: BoardPreset[] = [];
+  flashTools: ToolStatus[] = [];
+  uf2Drives: UF2Drive[] = [];
   statuses = new Map<string, StatusSnapshot>();
   buffers = new Map<string, PortRuntimeBuffer>();
 
@@ -81,12 +108,34 @@ export class AppState {
     return this.ports.find((p) => p.key === key) ?? null;
   }
 
+  get selectedVirtualPort(): VirtualPortInfo | null {
+    const key = this.settings.ui.selectedPortKey;
+    if (!key.startsWith('vport:')) return null;
+    return this.virtualPorts.find((v) => v.key === key) ?? null;
+  }
+
+  get selectedI2CBus(): I2CBusInfo | null {
+    const key = this.settings.ui.selectedI2cKey;
+    if (!key) return null;
+    return this.i2cBuses.find((b) => b.key === key) ?? null;
+  }
+
   getProfile(portKey: string): PortProfile {
     if (!portKey) return cloneProfile(this.settings.defaults);
     if (!this.settings.ports[portKey]) {
       this.settings.ports[portKey] = cloneProfile(this.settings.defaults);
     }
     return this.settings.ports[portKey];
+  }
+
+  getI2CProfile(busKey: string): I2CBusProfile {
+    if (!this.settings.i2c) {
+      this.settings.i2c = {};
+    }
+    if (!this.settings.i2c[busKey]) {
+      this.settings.i2c[busKey] = defaultI2CBusProfile();
+    }
+    return this.settings.i2c[busKey];
   }
 
   getStatus(portKey: string): StatusSnapshot | null {

@@ -7,14 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jeffkarney/go-term/internal/config"
+	"github.com/jeffkarney/go-term/internal/firmware"
+	"github.com/jeffkarney/go-term/internal/i2c"
 	"github.com/jeffkarney/go-term/internal/parser"
 	"github.com/jeffkarney/go-term/internal/serialport"
 	"github.com/jeffkarney/go-term/internal/session"
+	"github.com/jeffkarney/go-term/internal/vport"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.bug.st/serial"
 )
 
 const portPollInterval = 1500 * time.Millisecond
@@ -24,18 +29,35 @@ type App struct {
 	ctx           context.Context
 	store         *config.Store
 	sessionMgr    *session.Manager
+	vportMgr      *vport.Manager
+	firmwareMgr   *firmware.Manager
+	i2cMgr        *i2c.Manager
 	watchStopCh   chan struct{}
 	watchDoneCh   chan struct{}
 	lastPortsMu   sync.Mutex
 	lastPortsHash string
+	lastI2CHash   string
 }
 
 // NewApp constructs an App using an initialized config.Store.
 func NewApp(store *config.Store) *App {
 	app := &App{
-		store: store,
+		store:  store,
+		i2cMgr: i2c.NewManager(),
 	}
-	app.sessionMgr = session.NewManager(session.DefaultOpener, session.Hooks{
+
+	app.sessionMgr = session.NewManager(func(portName string, mode *serial.Mode) (session.SerialPort, error) {
+		if app.vportMgr != nil {
+			for _, vp := range app.vportMgr.List() {
+				if portName == vp.OSPath && vp.OSPath != "" ||
+					portName == "VPORT://"+vp.Name ||
+					portName == vp.Key {
+					return app.vportMgr.OpenTap(vp.ID)
+				}
+			}
+		}
+		return session.DefaultOpener(portName, mode)
+	}, session.Hooks{
 		OnDataBatch: func(ev session.DataBatchEvent) {
 			if app.ctx != nil {
 				runtime.EventsEmit(app.ctx, "serial:data", ev)
@@ -52,11 +74,66 @@ func NewApp(store *config.Store) *App {
 			}
 		},
 	})
+
+	app.vportMgr = vport.NewManager(app, vport.Hooks{
+		OnChanged: func(infos []vport.VirtualPortInfo) {
+			if app.ctx != nil {
+				runtime.EventsEmit(app.ctx, "vports:updated", infos)
+				if ports, err := app.ListPorts(); err == nil {
+					app.setPortsHash(hashAny(ports))
+					runtime.EventsEmit(app.ctx, "ports:updated", ports)
+				}
+			}
+		},
+	})
+
+	app.firmwareMgr = firmware.NewManager(firmware.Hooks{
+		OnLog: func(ev firmware.LogEvent) {
+			if app.ctx != nil {
+				runtime.EventsEmit(app.ctx, "firmware:log", ev)
+			}
+		},
+		OnProgress: func(ev firmware.ProgressEvent) {
+			if app.ctx != nil {
+				runtime.EventsEmit(app.ctx, "firmware:progress", ev)
+			}
+		},
+	})
+
 	return app
+}
+
+// --- vport.RouterBackend implementation ---
+
+func (a *App) WriteToTarget(portKey string, data []byte) error {
+	return a.sessionMgr.WriteBytes(portKey, data)
+}
+
+func (a *App) EnsureTargetOpen(portKey, portName string) error {
+	if a.sessionMgr.IsConnected(portKey) {
+		return nil
+	}
+	profile := a.store.GetPortProfile(portKey)
+	_, err := a.sessionMgr.Connect(portKey, portName, profile.Serial, profile.Chart)
+	return err
+}
+
+func (a *App) SubscribeRX(portKey, subID string, fn func([]byte)) {
+	a.sessionMgr.SubscribeRX(portKey, subID, fn)
+}
+
+func (a *App) UnsubscribeRX(portKey, subID string) {
+	a.sessionMgr.UnsubscribeRX(portKey, subID)
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+
+	// Restore persisted virtual serial ports (and their live target mappings).
+	for _, cfg := range a.store.Get().VirtualPorts {
+		_, _ = a.vportMgr.Create(cfg)
+	}
+
 	a.watchStopCh = make(chan struct{})
 	a.watchDoneCh = make(chan struct{})
 	go a.watchPorts()
@@ -65,7 +142,6 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) domReady(ctx context.Context) {
 	s := a.store.Get()
 	if s.Window.HasPosition && !s.Window.Maximized {
-		// Guard against off-screen negative coordinates from unplugged monitors.
 		if s.Window.X > -200 && s.Window.Y > -200 {
 			runtime.WindowSetPosition(ctx, s.Window.X, s.Window.Y)
 		}
@@ -88,15 +164,18 @@ func (a *App) beforeClose(ctx context.Context) bool {
 			s.Window.Y = y
 			s.Window.HasPosition = true
 		}
+		s.VirtualPorts = a.vportMgr.Configs()
 	})
 	return false
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.firmwareMgr.Cancel()
 	if a.watchStopCh != nil {
 		close(a.watchStopCh)
 		<-a.watchDoneCh
 	}
+	a.vportMgr.CloseAll()
 	a.sessionMgr.CloseAll()
 }
 
@@ -105,30 +184,32 @@ func (a *App) watchPorts() {
 	ticker := time.NewTicker(portPollInterval)
 	defer ticker.Stop()
 
-	// Seed baseline hash without spamming an initial redundant event.
 	if ports, err := a.ListPorts(); err == nil {
-		a.setPortsHash(hashPorts(ports))
+		a.setPortsHash(hashAny(ports))
 	}
+	a.setI2CHash(hashAny(a.ListI2CBuses()))
 
 	for {
 		select {
 		case <-a.watchStopCh:
 			return
 		case <-ticker.C:
-			ports, err := a.ListPorts()
-			if err != nil {
-				continue
+			if ports, err := a.ListPorts(); err == nil {
+				h := hashAny(ports)
+				if a.updatePortsHash(h) && a.ctx != nil {
+					runtime.EventsEmit(a.ctx, "ports:updated", ports)
+				}
 			}
-			h := hashPorts(ports)
-			if a.updatePortsHash(h) && a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "ports:updated", ports)
+			buses := a.ListI2CBuses()
+			if ih := hashAny(buses); a.updateI2CHash(ih) && a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "i2c:updated", buses)
 			}
 		}
 	}
 }
 
-func hashPorts(ports []serialport.PortInfo) string {
-	b, _ := json.Marshal(ports)
+func hashAny(v any) string {
+	b, _ := json.Marshal(v)
 	return string(b)
 }
 
@@ -148,11 +229,34 @@ func (a *App) updatePortsHash(h string) bool {
 	return true
 }
 
+func (a *App) setI2CHash(h string) {
+	a.lastPortsMu.Lock()
+	a.lastI2CHash = h
+	a.lastPortsMu.Unlock()
+}
+
+func (a *App) updateI2CHash(h string) bool {
+	a.lastPortsMu.Lock()
+	defer a.lastPortsMu.Unlock()
+	if h == a.lastI2CHash {
+		return false
+	}
+	a.lastI2CHash = h
+	return true
+}
+
 // --- Ports ---
 
 func (a *App) ListPorts() ([]serialport.PortInfo, error) {
 	includeDemo := a.store.Get().UI.DemoPortEnabled
-	return serialport.ListPorts(includeDemo)
+	ports, err := serialport.ListPorts(includeDemo)
+	if err != nil {
+		return nil, err
+	}
+	if a.vportMgr != nil {
+		ports = append(ports, a.vportMgr.ToPortInfos()...)
+	}
+	return ports, nil
 }
 
 func (a *App) SetDemoPortEnabled(enabled bool) ([]serialport.PortInfo, error) {
@@ -168,11 +272,53 @@ func (a *App) SetDemoPortEnabled(enabled bool) ([]serialport.PortInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.setPortsHash(hashPorts(ports))
+	buses := a.ListI2CBuses()
+	a.setPortsHash(hashAny(ports))
+	a.setI2CHash(hashAny(buses))
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "ports:updated", ports)
+		runtime.EventsEmit(a.ctx, "i2c:updated", buses)
 	}
 	return ports, nil
+}
+
+// --- Virtual Serial Ports ---
+
+func (a *App) ListVirtualPorts() []vport.VirtualPortInfo {
+	return a.vportMgr.List()
+}
+
+func (a *App) CreateVirtualPort(cfg config.VirtualPortConfig) (vport.VirtualPortInfo, error) {
+	info, err := a.vportMgr.Create(cfg)
+	if err != nil {
+		return vport.VirtualPortInfo{}, err
+	}
+	_ = a.store.Update(func(s *config.AppSettings) {
+		s.VirtualPorts = a.vportMgr.Configs()
+	})
+	return info, nil
+}
+
+func (a *App) DeleteVirtualPort(id string) error {
+	_ = a.sessionMgr.Disconnect(vport.KeyFor(id))
+	if err := a.vportMgr.Delete(id); err != nil {
+		return err
+	}
+	_ = a.store.Update(func(s *config.AppSettings) {
+		s.VirtualPorts = a.vportMgr.Configs()
+	})
+	return nil
+}
+
+func (a *App) RemapVirtualPort(id, targetKey, targetName string, autoOpenTarget bool) (vport.VirtualPortInfo, error) {
+	info, err := a.vportMgr.Remap(id, targetKey, targetName, autoOpenTarget)
+	if err != nil {
+		return vport.VirtualPortInfo{}, err
+	}
+	_ = a.store.Update(func(s *config.AppSettings) {
+		s.VirtualPorts = a.vportMgr.Configs()
+	})
+	return info, nil
 }
 
 // --- Connections ---
@@ -294,6 +440,126 @@ func (a *App) UpdateChartConfig(portKey string, cfg config.ChartConfig) ([]parse
 func (a *App) ClearChartData(portKey string) error {
 	a.sessionMgr.ClearChartData(portKey)
 	return nil
+}
+
+// --- Firmware Uploader ---
+
+func (a *App) ListBoardPresets() []firmware.BoardPreset {
+	return firmware.BoardPresets()
+}
+
+func (a *App) DetectFlashTools() []firmware.ToolStatus {
+	return firmware.DetectTools(a.store.Get().Firmware.ToolPaths)
+}
+
+func (a *App) DetectUF2Drives() []firmware.UF2Drive {
+	drives := firmware.DetectUF2Drives()
+	if drives == nil {
+		return []firmware.UF2Drive{}
+	}
+	return drives
+}
+
+func (a *App) PickFirmwareFile() (string, error) {
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select Firmware Image",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Firmware Images (*.bin, *.hex, *.uf2, *.elf, *.dfu)", Pattern: "*.bin;*.hex;*.uf2;*.elf;*.dfu"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		},
+	})
+}
+
+func (a *App) detachPortForFlash(portName string) (reopenKey, reopenName string) {
+	if portName == "" {
+		return "", ""
+	}
+	for _, st := range a.sessionMgr.GetAllStatuses() {
+		if st.Connected && st.PortName == portName {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "firmware:log", firmware.LogEvent{
+					Stream: "info",
+					Line:   fmt.Sprintf("Temporarily disconnected %s for firmware access.", portName),
+				})
+			}
+			_ = a.sessionMgr.Disconnect(st.PortKey)
+			return st.PortKey, st.PortName
+		}
+	}
+	return "", ""
+}
+
+func (a *App) StartFirmwareFlash(req firmware.FlashRequest, reconnectAfter bool) error {
+	reopenKey, reopenName := a.detachPortForFlash(req.PortName)
+	req.ToolPaths = a.store.Get().Firmware.ToolPaths
+
+	go func() {
+		err := a.firmwareMgr.StartFlash(req)
+		if err == nil && reconnectAfter && reopenKey != "" {
+			time.Sleep(400 * time.Millisecond)
+			profile := a.store.GetPortProfile(reopenKey)
+			_, _ = a.sessionMgr.Connect(reopenKey, reopenName, profile.Serial, profile.Chart)
+		}
+	}()
+	return nil
+}
+
+func (a *App) CancelFirmwareFlash() {
+	a.firmwareMgr.Cancel()
+}
+
+func (a *App) DetectTargetChip(req firmware.FlashRequest) error {
+	reopenKey, reopenName := a.detachPortForFlash(req.PortName)
+	req.ToolPaths = a.store.Get().Firmware.ToolPaths
+	go func() {
+		_ = a.firmwareMgr.DetectChip(req)
+		if reopenKey != "" {
+			time.Sleep(300 * time.Millisecond)
+			profile := a.store.GetPortProfile(reopenKey)
+			_, _ = a.sessionMgr.Connect(reopenKey, reopenName, profile.Serial, profile.Chart)
+		}
+	}()
+	return nil
+}
+
+func (a *App) EraseTargetChip(req firmware.FlashRequest) error {
+	reopenKey, reopenName := a.detachPortForFlash(req.PortName)
+	req.ToolPaths = a.store.Get().Firmware.ToolPaths
+	go func() {
+		_ = a.firmwareMgr.EraseChip(req)
+		if reopenKey != "" {
+			time.Sleep(300 * time.Millisecond)
+			profile := a.store.GetPortProfile(reopenKey)
+			_, _ = a.sessionMgr.Connect(reopenKey, reopenName, profile.Serial, profile.Chart)
+		}
+	}()
+	return nil
+}
+
+// --- I2C ---
+
+func (a *App) ListI2CBuses() []i2c.BusInfo {
+	includeDemo := a.store.Get().UI.DemoPortEnabled
+	return a.i2cMgr.ListBuses(includeDemo)
+}
+
+func (a *App) ScanI2CBus(busID, mode string, startAddr, endAddr int) (i2c.ScanResult, error) {
+	return a.i2cMgr.Scan(busID, mode, startAddr, endAddr)
+}
+
+func (a *App) I2CTransfer(req i2c.TransferRequest) (i2c.TransferResult, error) {
+	if strings.TrimSpace(req.WriteHex) != "" {
+		data, err := parser.ParseBytes("hex", req.WriteHex)
+		if err != nil {
+			return i2c.TransferResult{BusID: req.BusID, Addr: req.Addr, Op: req.Op, Error: err.Error()}, err
+		}
+		req.WriteData = data
+	}
+	return a.i2cMgr.Transfer(req)
+}
+
+func (a *App) I2CDumpRegisters(busID string, addr, startReg, count int, force bool) (i2c.RegisterDumpResult, error) {
+	return a.i2cMgr.DumpRegisters(busID, addr, startReg, count, force)
 }
 
 // --- Settings ---
