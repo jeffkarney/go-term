@@ -1,0 +1,43 @@
+{
+  description = "go-term — Cross-platform Go serial port terminal, binary inspector, and real-time data plotter";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  outputs = { self, nixpkgs }:
+    let
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs supportedSystems (system:
+        f {
+          pkgs = import nixpkgs { inherit system; };
+        });
+    in
+    {
+      devShells = forAllSystems ({ pkgs }: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            go
+            wails
+            nodejs
+            pkg-config
+          ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+            gtk3
+            webkitgtk_4_1
+            glib
+            libsoup_3
+          ];
+
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            export GDK_BACKEND="''${GDK_BACKEND:-wayland,x11}"
+            export WEBKIT_DISABLE_DMABUF_RENDERER="''${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+          '';
+        };
+      });
+    };
+}
