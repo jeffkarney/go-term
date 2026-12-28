@@ -19,9 +19,9 @@
         });
     in
     {
-      devShells = forAllSystems ({ pkgs }: {
-        default = pkgs.mkShell {
-          packages = with pkgs; [
+      devShells = forAllSystems ({ pkgs }:
+        let
+          basePackages = with pkgs; [
             go
             wails
             nodejs
@@ -32,12 +32,30 @@
             glib
             libsoup_3
           ];
-
-          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          baseHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export GDK_BACKEND="''${GDK_BACKEND:-wayland,x11}"
             export WEBKIT_DISABLE_DMABUF_RENDERER="''${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
           '';
-        };
-      });
+        in
+        {
+          default = pkgs.mkShell {
+            packages = basePackages;
+            shellHook = baseHook;
+          };
+
+          flashers = pkgs.mkShell {
+            packages = basePackages ++ (with pkgs; [
+              esptool
+              picotool
+              stm32flash
+              dfu-util
+              avrdude
+              bossa
+              stlink
+              teensy-loader-cli
+            ]);
+            shellHook = baseHook;
+          };
+        });
     };
 }
