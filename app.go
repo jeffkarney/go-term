@@ -543,6 +543,21 @@ func (a *App) ListI2CBuses() []i2c.BusInfo {
 	return a.i2cMgr.ListBuses(includeDemo)
 }
 
+func (a *App) GetI2CSetupStatus() i2c.SetupStatus {
+	return a.i2cMgr.GetSetupStatus()
+}
+
+func (a *App) ApplyI2CSetup(req i2c.SetupRequest) (i2c.SetupResult, error) {
+	res, err := a.i2cMgr.ApplySetup(a.ctx, req)
+	buses := a.ListI2CBuses()
+	a.setI2CHash(hashAny(buses))
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "i2c:updated", buses)
+	}
+	res.Buses = buses
+	return res, err
+}
+
 func (a *App) ScanI2CBus(busID, mode string, startAddr, endAddr int) (i2c.ScanResult, error) {
 	return a.i2cMgr.Scan(busID, mode, startAddr, endAddr)
 }

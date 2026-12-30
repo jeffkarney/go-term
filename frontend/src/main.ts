@@ -4,6 +4,7 @@ import { BinaryComponent } from './components/binary';
 import { ChartsComponent } from './components/charts';
 import { FirmwareComponent } from './components/firmware';
 import { I2CComponent } from './components/i2c';
+import { I2CSetupModalComponent } from './components/i2cSetupModal';
 import { SettingsModalComponent } from './components/settingsModal';
 import { SidebarComponent } from './components/sidebar';
 import { TerminalComponent } from './components/terminal';
@@ -22,7 +23,9 @@ class GoTermApp {
   private charts!: ChartsComponent;
   private firmware!: FirmwareComponent;
   private i2cView!: I2CComponent;
+  private i2cSetupModal!: I2CSetupModalComponent;
   private settingsModal!: SettingsModalComponent;
+  private promptedI2CSetup = false;
   private workspaceBody!: HTMLElement;
   private emptyWorkspace!: HTMLElement;
   private splitResizer!: HTMLElement;
@@ -73,6 +76,10 @@ class GoTermApp {
     const ui = this.state.settings.ui;
     if (ui.selectedResourceType === 'i2c' && ui.selectedI2cKey && this.state.i2cBuses.some((b) => b.key === ui.selectedI2cKey)) {
       this.renderAll();
+      const selectedBus = this.state.selectedI2CBus;
+      if (selectedBus) {
+        void this.maybePromptI2CSetup(selectedBus);
+      }
     } else if (ui.selectedPortKey && this.state.ports.some((p) => p.key === ui.selectedPortKey)) {
       await this.selectPort(ui.selectedPortKey, false);
     } else if (this.state.ports.length > 0) {
@@ -263,6 +270,27 @@ class GoTermApp {
       onTransfer: (req) => api.i2cTransfer(req),
       onDumpRegisters: (busId, addr, startReg, count, force) => api.i2cDumpRegisters(busId, addr, startReg, count, force),
       onExportText: (name, content) => void this.saveTextFile(name, content),
+      onOpenSetup: (focusModprobeOnly) => void this.openI2CSetupModal(Boolean(focusModprobeOnly)),
+    });
+
+    this.i2cSetupModal = new I2CSetupModalComponent({
+      onApply: async (req) => {
+        const res = await api.applyI2CSetup(req);
+        this.state.i2cBuses = res.buses ?? [];
+        this.sidebar.render();
+        if (this.state.settings.ui.selectedResourceType === 'i2c') {
+          this.i2cView.render();
+        }
+        if (res.cancelled) {
+          return { ok: false, cancelled: true, message: res.message || 'Authorization cancelled.' };
+        }
+        if (res.applied) {
+          this.toast(res.message || 'Applied I2C setup', 'ok');
+          return { ok: true, message: res.message };
+        }
+        return { ok: false, message: res.message || 'Setup was not applied.' };
+      },
+      onCopyText: (txt) => void this.copyText(txt),
     });
 
     this.workspaceBody.append(
@@ -285,7 +313,7 @@ class GoTermApp {
     });
 
     mainPane.append(this.toolbar.el, this.emptyWorkspace, this.workspaceBody, this.i2cView.el);
-    shell.append(this.sidebar.el, sidebarResizer, mainPane, this.settingsModal.el, this.toastContainer);
+    shell.append(this.sidebar.el, sidebarResizer, mainPane, this.settingsModal.el, this.i2cSetupModal.el, this.toastContainer);
     this.root.textContent = '';
     this.root.append(shell);
   }
@@ -438,6 +466,33 @@ class GoTermApp {
     this.state.settings.ui.selectedI2cKey = bus.key;
     this.state.scheduleSaveSettings();
     this.renderAll();
+    void this.maybePromptI2CSetup(bus);
+  }
+
+  private async openI2CSetupModal(focusModprobeOnly = false): Promise<void> {
+    try {
+      const status = await api.getI2CSetupStatus();
+      if (!status.supported) {
+        this.toast('I2C kernel/udev setup is only needed on Linux.', 'ok');
+        return;
+      }
+      this.i2cSetupModal.open(status, focusModprobeOnly);
+    } catch (err) {
+      this.toast(`Failed to check I2C status: ${err}`, 'err');
+    }
+  }
+
+  private async maybePromptI2CSetup(bus: I2CBusInfo): Promise<void> {
+    if (this.promptedI2CSetup || bus.isVirtual || bus.accessible) return;
+    this.promptedI2CSetup = true;
+    try {
+      const status = await api.getI2CSetupStatus();
+      if (status.supported && (status.needsModprobe || status.needsPermissions)) {
+        this.i2cSetupModal.open(status, false);
+      }
+    } catch {
+      // Ignore silent pre-check errors; user can still click Permissions… manually.
+    }
   }
 
   private async selectPort(portKey: string, persist: boolean): Promise<void> {
@@ -723,7 +778,7 @@ class GoTermApp {
   }
 
   private handleGlobalShortcut(e: KeyboardEvent): void {
-    if (this.settingsModal.el.open) return;
+    if (this.settingsModal.el.open || this.i2cSetupModal.el.open) return;
     if (this.state.settings.ui.selectedResourceType === 'i2c') return;
 
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') {

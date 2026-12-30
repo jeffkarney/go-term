@@ -36,7 +36,8 @@ Cross-platform Go serial port & hardware workbench built with [Wails v2](https:/
   - Auto-disconnects the active serial terminal before flashing and optionally reconnects afterward. Live progress bar, cancellation, chip detection, erase, and scrollable console output.
 
 - **I2C Interface Discovery, Scanning & Device I/O (`internal/i2c`)**
-  - Discovers Linux `/sys/bus/i2c/devices/i2c-*` adapters (classified as `usb`, `platform`, `smbus`, or `display`), kernel-bound child devices, USB VID/PID metadata, and `/dev/i2c-N` access hints (e.g., `sudo modprobe i2c-dev` or `i2c` group).
+  - Discovers Linux `/sys/bus/i2c/devices/i2c-*` adapters (classified as `usb`, `platform`, `smbus`, or `display`), kernel-bound child devices, USB VID/PID metadata, and `/dev/i2c-N` access readiness.
+  - Built-in **I2C Access & Kernel Module Setup** dialog (prompts before elevating via PolicyKit `pkexec`): loads `i2c-dev` (`modprobe i2c-dev`) and installs the `70-go-term-i2c.rules` udev rule (numbered `70-*` so `TAG+="uaccess"` runs before `73-seat-late.rules`). On NixOS or read-only `/etc/udev/rules.d`, applies a runtime rule under `/run/udev/rules.d` immediately and shows a copyable `configuration.nix` snippet.
   - Safe bus scanner (`Auto`, `Quick Write`, `Read Byte`) displaying an interactive **16×8 7-bit address matrix** (`0x00`–`0x7F`) with kernel-claimed `UU` badges and common chip candidates.
   - Full device communication: **Write**, **Read**, repeated-start **Write → Read** (`I2C_RDWR`), periodic polling, **Dump Registers** (16-column Hex+ASCII table), and timestamped transaction log with export.
   - Includes a virtual **Demo I2C Bus** (`DEMO://i2c-0`, enabled with **Demo Port**) simulating SSD1306 (`0x3C`), writable AT24C32 EEPROM (`0x50`), live DS3231 RTC (`0x68`), and BME280 (`0x76`, chip ID `0x60` at `0xD0`).
@@ -63,6 +64,27 @@ Requires Go, Node.js, Wails CLI v2, `pkg-config`, GTK 3, and WebKitGTK 4.1 devel
 
 ```sh
 wails build -tags webkit2_41
+```
+
+#### I2C Permissions (Linux)
+
+When an I2C bus reports missing `/dev/i2c-*` or permission denied, click **Setup I2C Access…** (or **Permissions…**) in the I2C view to review the exact actions and authorize them via PolicyKit (`pkexec`).
+
+To configure manually on standard Linux distributions using the bundled rule ([`packaging/udev/70-go-term-i2c.rules`](packaging/udev/70-go-term-i2c.rules)):
+
+```sh
+sudo install -Dm644 packaging/udev/70-go-term-i2c.rules /etc/udev/rules.d/70-go-term-i2c.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=i2c-dev
+echo i2c-dev | sudo tee /etc/modules-load.d/go-term-i2c.conf   # optional: load at boot
+sudo modprobe i2c-dev
+```
+
+On **NixOS**, `/etc/udev/rules.d` is managed declaratively (so the in-app setup installs a temporary rule under `/run/udev/rules.d` until reboot). For permanent access, add to `configuration.nix`:
+
+```nix
+hardware.i2c.enable = true;
+users.users.<your-user>.extraGroups = [ "i2c" ];
 ```
 
 ### macOS & Windows

@@ -14,6 +14,9 @@ import type {
   I2CBusInfo,
   I2CRegisterDumpResult,
   I2CScanResult,
+  I2CSetupRequest,
+  I2CSetupResult,
+  I2CSetupStatus,
   I2CTransferRequest,
   I2CTransferResult,
   PortInfo,
@@ -140,6 +143,12 @@ export const api = {
   // I2C
   listI2CBuses(): Promise<I2CBusInfo[]> {
     return AppBindings.ListI2CBuses() as Promise<I2CBusInfo[]>;
+  },
+  getI2CSetupStatus(): Promise<I2CSetupStatus> {
+    return AppBindings.GetI2CSetupStatus() as Promise<I2CSetupStatus>;
+  },
+  applyI2CSetup(req: I2CSetupRequest): Promise<I2CSetupResult> {
+    return AppBindings.ApplyI2CSetup(WailsI2C.SetupRequest.createFrom(req)) as Promise<I2CSetupResult>;
   },
   scanI2CBus(busId: string, mode: string, startAddr: number, endAddr: number): Promise<I2CScanResult> {
     return AppBindings.ScanI2CBus(busId, mode, startAddr, endAddr) as Promise<I2CScanResult>;

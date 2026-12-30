@@ -392,3 +392,42 @@ export interface I2CRegisterDumpResult {
   hex: string;
   error: string;
 }
+
+export interface I2CSetupStatus {
+  supported: boolean;
+  hasAdapters: boolean;
+  moduleLoaded: boolean;
+  hasAnyDevNode: boolean;
+  anyAccessible: boolean;
+  allAccessible: boolean;
+  needsModprobe: boolean;
+  needsPermissions: boolean;
+  currentUser: string;
+  recommendedGroup: string;
+  userInGroup: boolean;
+  hasPkexec: boolean;
+  isNixOS: boolean;
+  etcUdevWritable: boolean;
+  etcModulesLoadWritable: boolean;
+  targetRulesPath: string;
+  ruleContent: string;
+  modulesLoadPath: string;
+  nixOSSnippet: string;
+  modprobeCommand: string;
+  fullCommandPreview: string;
+}
+
+export interface I2CSetupRequest {
+  loadModule: boolean;
+  installUdevRule: boolean;
+  persistModule: boolean;
+}
+
+export interface I2CSetupResult {
+  applied: boolean;
+  cancelled: boolean;
+  message: string;
+  rulesPath: string;
+  persistent: boolean;
+  buses: I2CBusInfo[];
+}

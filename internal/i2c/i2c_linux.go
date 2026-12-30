@@ -161,11 +161,11 @@ func listBusesFromSysfs(sysfsDir, devDir string) []BusInfo {
 		// Check /dev/i2c-N existence & R/W access without sending any bus traffic.
 		if _, statErr := os.Stat(devPath); statErr != nil {
 			bus.Accessible = false
-			bus.AccessHint = fmt.Sprintf("%s not found — load kernel module with: sudo modprobe i2c-dev", devPath)
+			bus.AccessHint = fmt.Sprintf("%s not found — load kernel module (modprobe i2c-dev) or click Setup I2C Access", devPath)
 		} else if f, openErr := os.OpenFile(devPath, os.O_RDWR, 0); openErr != nil {
 			bus.Accessible = false
 			if errors.Is(openErr, os.ErrPermission) {
-				bus.AccessHint = fmt.Sprintf("Permission denied on %s — add user to the 'i2c' group or configure a udev rule", devPath)
+				bus.AccessHint = fmt.Sprintf("Permission denied on %s — install a udev rule or click Setup I2C Access", devPath)
 			} else {
 				bus.AccessHint = openErr.Error()
 			}

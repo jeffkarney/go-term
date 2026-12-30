@@ -1,0 +1,12 @@
+# Allow non-root access to Linux I2C character devices (/dev/i2c-*) for go-term.
+# Numbered 70-* so TAG+="uaccess" is evaluated before systemd's 73-seat-late.rules.
+#
+# Install on standard Linux distributions:
+#   sudo install -Dm644 packaging/udev/70-go-term-i2c.rules /etc/udev/rules.d/70-go-term-i2c.rules
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=i2c-dev
+#
+# Optional: load i2c-dev automatically on boot:
+#   echo i2c-dev | sudo tee /etc/modules-load.d/go-term-i2c.conf
+
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", GROUP="i2c", MODE="0660", TAG+="uaccess"

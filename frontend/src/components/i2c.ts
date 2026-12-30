@@ -19,6 +19,7 @@ export interface I2CCallbacks {
   onTransfer: (req: I2CTransferRequest) => Promise<I2CTransferResult>;
   onDumpRegisters: (busId: string, addr: number, startReg: number, count: number, force: boolean) => Promise<I2CRegisterDumpResult>;
   onExportText: (defaultName: string, content: string) => void;
+  onOpenSetup: (focusModprobeOnly?: boolean) => void;
 }
 
 interface TxLogEntry {
@@ -38,6 +39,9 @@ export class I2CComponent {
   private readonly busTitle: HTMLElement;
   private readonly busMeta: HTMLElement;
   private readonly hintBanner: HTMLElement;
+  private readonly hintText: HTMLElement;
+  private readonly modprobeBtn: HTMLButtonElement;
+  private readonly permsBtn: HTMLButtonElement;
   private readonly scanModeSelect: HTMLSelectElement;
   private readonly scanStartInput: HTMLInputElement;
   private readonly scanEndInput: HTMLInputElement;
@@ -113,17 +117,40 @@ export class I2CComponent {
     this.scanEndInput.title = 'Scan end address (hex)';
     this.scanEndInput.addEventListener('change', () => this.saveProfile({ endAddr: this.parseHexAddr(this.scanEndInput.value, 0x77) }));
 
+    this.permsBtn = document.createElement('button');
+    this.permsBtn.type = 'button';
+    this.permsBtn.className = 'btn sm';
+    this.permsBtn.textContent = 'Permissions…';
+    this.permsBtn.addEventListener('click', () => this.cb.onOpenSetup(false));
+
     this.scanBtn = document.createElement('button');
     this.scanBtn.type = 'button';
     this.scanBtn.className = 'btn primary';
     this.scanBtn.textContent = 'Scan Bus';
     this.scanBtn.addEventListener('click', () => void this.runScan());
 
-    row1.append(this.busTitle, this.busMeta, spacer, this.scanModeSelect, this.scanStartInput, this.scanEndInput, this.scanBtn);
+    row1.append(this.busTitle, this.busMeta, spacer, this.permsBtn, this.scanModeSelect, this.scanStartInput, this.scanEndInput, this.scanBtn);
 
     this.hintBanner = document.createElement('div');
     this.hintBanner.className = 'error-banner';
     this.hintBanner.hidden = true;
+    this.hintText = document.createElement('span');
+    this.hintText.className = 'hint-text';
+    const hintActions = document.createElement('div');
+    hintActions.className = 'hint-actions';
+    this.modprobeBtn = document.createElement('button');
+    this.modprobeBtn.type = 'button';
+    this.modprobeBtn.className = 'btn sm';
+    this.modprobeBtn.textContent = 'Load i2c-dev…';
+    this.modprobeBtn.hidden = true;
+    this.modprobeBtn.addEventListener('click', () => this.cb.onOpenSetup(true));
+    const setupAccessBtn = document.createElement('button');
+    setupAccessBtn.type = 'button';
+    setupAccessBtn.className = 'btn primary sm';
+    setupAccessBtn.textContent = 'Setup I2C Access…';
+    setupAccessBtn.addEventListener('click', () => this.cb.onOpenSetup(false));
+    hintActions.append(this.modprobeBtn, setupAccessBtn);
+    this.hintBanner.append(this.hintText, hintActions);
     header.append(row1, this.hintBanner);
 
     // Body scrollable
@@ -322,9 +349,12 @@ export class I2CComponent {
 
     this.busTitle.textContent = b.devPath;
     this.busMeta.textContent = `${b.name} (${b.category})${b.capabilities.length ? ' · ' + b.capabilities.join(', ') : ''}`;
+    this.permsBtn.hidden = b.isVirtual;
     if (!b.accessible && b.accessHint) {
       this.hintBanner.hidden = false;
-      this.hintBanner.textContent = b.accessHint;
+      this.hintText.textContent = b.accessHint;
+      const lowerHint = b.accessHint.toLowerCase();
+      this.modprobeBtn.hidden = !(lowerHint.includes('not found') || lowerHint.includes('modprobe'));
     } else {
       this.hintBanner.hidden = true;
     }
